@@ -595,10 +595,25 @@ try {
         array_push($params, $like, $like, $like, $like, $like, $like, $like, $like);
     }
 
+    // El resumen también funciona en instalaciones de EYC que solo guardan la fecha.
+    $horaEmisionSelect = 'NULL';
+    try {
+        $columnaHora = $conn->query("SHOW COLUMNS FROM tb_alm_movimientos WHERE Field = 'clm_alm_mov_hora_emision'");
+        if ($columnaHora instanceof mysqli_result) {
+            if ($columnaHora->num_rows > 0) {
+                $horaEmisionSelect = 'm.clm_alm_mov_hora_emision';
+            }
+            $columnaHora->free();
+        }
+    } catch (mysqli_sql_exception $e) {
+        error_log('No se pudo verificar la hora de emisión en el historial de EYC (' . (int)$e->getCode() . ').');
+    }
+
     $sql = "SELECT
             m.clm_alm_mov_id AS id_mov,
             m.clm_alm_mov_fecha_registro AS fecha,
             m.clm_alm_mov_fecha_emision AS fecha_emision,
+            $horaEmisionSelect AS hora_emision,
             UPPER(TRIM(CAST(m.clm_alm_mov_TIPO AS CHAR))) AS tipo,
             COALESCE(NULLIF(ns.clm_nota_sco, ''), '-') AS nota,
             CONCAT('(', COALESCE(e.clm_esp_nombre, '-'), ') ', COALESCE(e.clm_esp_desc, '')) AS grifo,
@@ -711,7 +726,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/footer_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/content_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/inventario_stock_eyc.css') ?>">
-    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1') ?>">
+    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=1') ?>">
 </head>
 <body>
 <?php eyc_render_sidebar(); ?>
@@ -730,6 +745,9 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                 </div>
             </div>
             <div class="stock-hero-actions comb-hero-actions">
+                <button type="button" class="stock-btn stock-btn--soft" data-comb-resumen-open aria-haspopup="dialog">
+                    <i class="bi bi-calendar2-week" aria-hidden="true"></i> Resumen por emisión
+                </button>
                 <button type="button" class="stock-btn stock-btn--primary" data-combustible-export-pdf>
                     <i class="bi bi-file-earmark-pdf"></i> Descargar PDF
                 </button>
@@ -927,13 +945,20 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                                 ]);
                                 $unidadTxt = comb_vehicle_label($row['bus'] ?? '', $row['placa'] ?? '');
                                 $fechaEmision = $row['fecha_emision'] ?? null;
-                                $fechaEmisionDisplay = $fechaEmision !== null && comb_valid_date($fechaEmision, '') !== ''
-                                    ? date('d/m/Y', strtotime($fechaEmision)) : '-';
+                                $fechaEmisionIso = comb_valid_date($fechaEmision, '');
+                                $fechaEmisionDisplay = $fechaEmisionIso !== '' ? date('d/m/Y', strtotime($fechaEmisionIso)) : '-';
+                                $horaEmision = (string)($row['hora_emision'] ?? '');
+                                $horaEmision = $fechaEmisionIso !== '' && preg_match('/^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$/D', $horaEmision)
+                                    ? substr($horaEmision, 0, 5) : '';
                                 $clasificacion = comb_observacion_clasificacion($row['observacion'] ?? '');
                             ?>
                                 <tr data-combustible-row
                                     data-search="<?= comb_h(strtolower($searchBlob)) ?>"
                                     data-tipo="<?= comb_h($tipoRow) ?>"
+                                    data-fecha-emision="<?= comb_h($fechaEmisionIso) ?>"
+                                    data-hora-emision="<?= comb_h($horaEmision) ?>"
+                                    data-producto-id="<?= (int)$row['id_producto'] ?>"
+                                    data-grifo-id="<?= (int)$row['id_grifo'] ?>"
                                     data-cantidad="<?= comb_h((string)($row['cantidad'] ?? 0)) ?>"
                                     data-monto="<?= comb_h((string)($row['monto'] ?? 0)) ?>">
                                     <td><span class="stock-code"><?= comb_h($row['id_mov'] ?? '-') ?></span></td>
@@ -1026,6 +1051,97 @@ require_once __DIR__ . '/../layout/content_eyc.php';
     </form>
 </dialog>
 <?php endif; ?>
+
+<dialog class="comb-emision-dialog comb-resumen-dialog" data-comb-resumen aria-labelledby="combResumenTitle">
+    <header class="comb-emision-dialog__head">
+        <div>
+            <h2 id="combResumenTitle">Resumen por fecha de emisión</h2>
+            <p>Entradas y salidas visibles en la tabla del historial</p>
+        </div>
+        <button type="button" class="comb-emision-close" data-comb-resumen-close aria-label="Cerrar resumen">
+            <i class="bi bi-x-lg" aria-hidden="true"></i>
+        </button>
+    </header>
+    <div class="comb-resumen-toolbar">
+        <label class="stock-field">
+            <span>Tipo de movimiento</span>
+            <select data-comb-resumen-tipo autocomplete="off">
+                <option value="TODOS">Entradas y salidas</option>
+                <option value="ENTRADA">Entradas</option>
+                <option value="SALIDA">Salidas</option>
+            </select>
+        </label>
+        <label class="stock-field">
+            <span>Producto</span>
+            <select data-comb-resumen-producto autocomplete="off"></select>
+        </label>
+        <button type="button" class="stock-btn stock-btn--primary" data-comb-resumen-pdf>
+            <i class="bi bi-file-earmark-pdf" aria-hidden="true"></i> Generar PDF
+        </button>
+        <button type="button" class="stock-btn stock-btn--soft" data-comb-resumen-excel>
+            <i class="bi bi-file-earmark-excel" aria-hidden="true"></i> Descargar Excel
+        </button>
+        <fieldset class="comb-resumen-clasificaciones" data-comb-resumen-clasificaciones hidden>
+            <legend>Clasificación</legend>
+            <div class="comb-resumen-clasificaciones__opciones" data-comb-resumen-clasificaciones-opciones></div>
+        </fieldset>
+    </div>
+    <label class="stock-check mt-2">
+        <input type="checkbox" data-comb-resumen-orden-vdc autocomplete="off">
+        <span>PDF y Excel por fecha de emisión, hora y VDC con subtotales entre entradas</span>
+    </label>
+    <p class="small text-muted mt-1 mb-0" data-comb-resumen-nota-vdc hidden>
+        Diferencia del período = entradas − todas las salidas seleccionadas. Consulta la factura y el desglose en la hoja Por período de Excel.
+        Si falta la hora, la ubicación del movimiento según el VDC es aproximada.
+    </p>
+    <?php if (count($rows) >= 3000): ?>
+        <p class="comb-resumen-limit" data-comb-resumen-limit>
+            El historial alcanzó el límite de 3 000 filas. Acota las fechas para incluir todos los movimientos del período.
+        </p>
+    <?php endif; ?>
+    <p class="comb-resumen-status" data-comb-resumen-status role="status"></p>
+    <p class="comb-resumen-status" data-comb-resumen-error role="alert" hidden></p>
+    <div class="comb-resumen-grid">
+        <?php foreach (['ENTRADA' => 'Entradas', 'SALIDA' => 'Salidas'] as $tipoResumen => $tituloResumen): ?>
+            <section data-comb-resumen-panel="<?= $tipoResumen ?>" aria-labelledby="combResumen<?= $tipoResumen ?>">
+                <h3 id="combResumen<?= $tipoResumen ?>"><?= $tituloResumen ?></h3>
+                <div class="stock-table-wrap comb-resumen-wrap">
+                    <table class="stock-table" aria-labelledby="combResumen<?= $tipoResumen ?>">
+                        <thead>
+                            <tr>
+                                <th scope="col">Fecha de emisión</th>
+                                <th scope="col">Producto</th>
+                                <th scope="col" data-comb-resumen-clasificacion-col hidden>Clasificación</th>
+                                <th scope="col">Und.</th>
+                                <th scope="col" class="stock-num">Movimientos</th>
+                                <th scope="col" class="stock-num">Cantidad</th>
+                                <th scope="col" class="stock-num">Importe (S/)</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </section>
+        <?php endforeach; ?>
+        <section class="comb-resumen-duenos" data-comb-resumen-duenos aria-labelledby="combResumenDuenos" hidden>
+            <h3 id="combResumenDuenos">Consolidado por dueño</h3>
+            <div class="stock-table-wrap comb-resumen-wrap">
+                <table class="stock-table" aria-labelledby="combResumenDuenos">
+                    <thead>
+                        <tr>
+                            <th scope="col">Dueño</th>
+                            <th scope="col" data-comb-resumen-clasificacion-col hidden>Clasificación</th>
+                            <th scope="col" class="stock-num">Movimientos</th>
+                            <th scope="col" class="stock-num">Galones</th>
+                            <th scope="col" class="stock-num">Importe (S/)</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+</dialog>
 
 <div class="modal fade comb-price-modal" id="modalHistPrecio" tabindex="-1" aria-labelledby="modalHistPrecioLabel" aria-hidden="true">
     <div class="modal-dialog modal-xl modal-dialog-scrollable">
@@ -1272,7 +1388,7 @@ window.eyc_NOTA_PDF_CONFIG = {
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_tanqueada.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_abastecimiento.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/nota_pdf_eyc.js') ?>"></script>
-<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1') ?>"></script>
+<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=1') ?>"></script>
 <script src="<?= eyc_asset('assets/js/sidebar_eyc.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/header_eyc.js') ?>"></script>
 </body>

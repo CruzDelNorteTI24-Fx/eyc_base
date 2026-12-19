@@ -10,6 +10,13 @@
         linear-gradient(135deg, #122a40 0%, #204d69 100%);
 }
 
+.comb-hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
+}
+
 .comb-hero-main {
     display: flex;
     align-items: center;
@@ -237,6 +244,199 @@
 
 .comb-emision-dialog::backdrop {
     background: rgba(9, 23, 40, .55);
+}
+
+.comb-resumen-dialog {
+    box-sizing: border-box;
+    width: min(1080px, calc(100vw - 24px));
+    padding: clamp(12px, 2.2vw, 24px);
+}
+
+body:has(.comb-resumen-dialog[open]) {
+    overflow: hidden;
+}
+
+.comb-resumen-toolbar,
+.comb-resumen-grid {
+    display: grid;
+    gap: 12px;
+}
+
+.comb-resumen-toolbar {
+    grid-template-columns: minmax(155px, 1fr) minmax(160px, 2fr) auto auto;
+    align-items: end;
+    margin-top: 16px;
+}
+
+.comb-resumen-toolbar .stock-field {
+    min-width: 0;
+}
+
+.comb-resumen-clasificaciones {
+    grid-column: 1 / -1;
+    min-width: 0;
+    margin: 0;
+    padding: 6px 12px 10px;
+    border: 1px solid #d6e2ef;
+    border-radius: 8px;
+}
+
+.comb-resumen-clasificaciones legend {
+    float: none;
+    width: auto;
+    margin: 0;
+    padding: 0 5px;
+    font-size: .85rem;
+    font-weight: 800;
+}
+
+.comb-resumen-clasificaciones__opciones {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+}
+
+.comb-resumen-clasificaciones__opciones label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: .8rem;
+}
+
+.comb-resumen-clasificaciones__opciones input {
+    accent-color: #204d69;
+}
+
+.comb-resumen-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
+}
+
+.comb-resumen-grid section {
+    min-width: 0;
+}
+
+.comb-resumen-duenos,
+.comb-resumen-grid:has([data-comb-resumen-panel][hidden]) [data-comb-resumen-panel] {
+    grid-column: 1 / -1;
+}
+
+.comb-resumen-grid h3 {
+    margin: 0 0 6px;
+    font-size: 1rem;
+    font-weight: 800;
+}
+
+.comb-resumen-wrap {
+    max-height: 52dvh;
+    border: 1px solid #d6e2ef;
+    border-radius: 8px;
+}
+
+.comb-resumen-wrap table {
+    min-width: 445px;
+}
+
+.comb-resumen-wrap th {
+    padding: 9px 6px;
+    line-height: 1.25;
+    text-transform: none;
+    white-space: normal;
+}
+
+.comb-resumen-wrap td {
+    padding: 8px 6px;
+    font-size: .82rem;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+
+.comb-resumen-wrap .stock-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.comb-resumen-wrap td.stock-num,
+.comb-resumen-wrap td:first-child:not([colspan]) {
+    overflow-wrap: normal;
+}
+
+.comb-resumen-dialog .stock-check input {
+    flex-shrink: 0;
+}
+
+.comb-resumen-dialog--clasificacion {
+    width: min(1280px, calc(100vw - 24px));
+}
+
+.comb-resumen-dialog--clasificacion .comb-resumen-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 570px), 1fr));
+}
+
+.comb-resumen-dialog--clasificacion .comb-resumen-wrap table {
+    min-width: 560px;
+}
+
+.comb-resumen-wrap .stock-table .comb-resumen-fila--mes td {
+    background: #e0ebf5;
+    color: #1e415a;
+    font-weight: 800;
+}
+
+.comb-resumen-wrap .stock-table .comb-resumen-fila--subtotal td {
+    background: #edf6f2;
+    color: #235745;
+    font-weight: 700;
+}
+
+.comb-resumen-duenos .comb-resumen-fila--clasificacion td:first-child {
+    color: #54657a;
+}
+
+.comb-resumen-duenos .comb-resumen-fila--clasificacion td:nth-child(2) {
+    padding-inline-start: 1rem;
+}
+
+.comb-resumen-wrap .stock-table .comb-resumen-fila--acumulado td {
+    background: #1e415a;
+    color: white;
+    font-weight: 800;
+}
+
+.comb-resumen-wrap .stock-table .comb-resumen-fila--total td {
+    background: #dfefe7;
+    color: #235745;
+    font-weight: 800;
+}
+
+.comb-resumen-status,
+.comb-resumen-limit {
+    margin: 10px 0;
+    color: #54657a;
+    font-size: .85rem;
+}
+
+.comb-resumen-limit,
+.comb-resumen-status[role="alert"] {
+    color: #893c12;
+}
+
+@media (max-width: 820px) {
+    .comb-resumen-toolbar {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 650px) {
+    .comb-resumen-toolbar {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+    }
+
+    .comb-resumen-wrap {
+        max-height: 35dvh;
+    }
 }
 
 .comb-emision-dialog form {

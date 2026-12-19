@@ -153,6 +153,7 @@
                 }
                 cell.textContent = data.fecha_display;
                 cell.dataset.combExportText = data.fecha_display;
+                row.dataset.fechaEmision = data.fecha_emision;
                 row.dataset.search = (row.dataset.search || '') + ' ' + data.fecha_emision + ' ' + data.fecha_display;
                 applySearch();
                 if (fromDialog) dialog.close();
@@ -197,6 +198,967 @@
         doc.setTextColor(71, 85, 105);
         const lines = doc.splitTextToSize(filters || '-', width - 8);
         doc.text(lines.slice(0, 2), left + 4, top + 10.5);
+    };
+
+    const tipoResumen = { ENTRADA: 'Entrada', SALIDA: 'Salida' };
+    const verdePdf = [8, 118, 79];
+    const rojoPdf = [184, 50, 39];
+    const negroPdf = [0, 0, 0];
+    const coloresEtiquetasPdf = new Map([
+        ['Entrada', verdePdf], ['Salida', rojoPdf], ['CORRECTO', verdePdf], ['DEVOLUCIÓN', rojoPdf]
+    ]);
+    const patronObservacionPdf = /((?<![\p{L}\p{N}_])(?:DEVOLUCI[OÓ]N|VDC-[0-9]+)(?![\p{L}\p{N}_]))/iu;
+    const unidadesGalon = new Set(['gln', 'gal', 'galon', 'galones']);
+    const formatoCantidad = new Intl.NumberFormat('es-PE', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+    const formatoImporte = new Intl.NumberFormat('es-PE', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+    const formatoSoles = new Intl.NumberFormat('es-PE', { style: 'currency', currency: 'PEN', currencyDisplay: 'narrowSymbol' });
+    const formatoMovimientos = new Intl.NumberFormat('es-PE');
+    const formatoMes = new Intl.DateTimeFormat('es-PE', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const fechaResumen = (iso) => iso ? iso.split('-').reverse().join('/') : 'Sin emisión';
+    const textoMovimientos = (cantidad) => `${formatoMovimientos.format(cantidad)} ${cantidad === 1 ? 'movimiento' : 'movimientos'}`;
+    const totalesResumen = (grupo, formatoMonto = formatoImporte) => [
+        formatoCantidad.format(grupo.cantidad / 1000),
+        formatoMonto.format(grupo.monto / 10000)
+    ];
+
+    const filasVisiblesHistorial = () => Array.from(table?.querySelectorAll('tbody tr[data-combustible-row]') || [])
+        .filter((row) => !row.hidden
+            && row.getClientRects().length > 0
+            && window.getComputedStyle(row).visibility === 'visible');
+
+    const patronFactura = /(?<![\p{L}\p{N}_])F[0-9]{3}-[0-9]{7,8}(?![\p{L}\p{N}_])/iu;
+    const movimientosResumen = (porDuenos) => filasVisiblesHistorial()
+        .filter((row) => Object.hasOwn(tipoResumen, row.dataset.tipo))
+        .map((row) => {
+            const { tipo, fechaEmision, productoId, cantidad, monto } = row.dataset;
+            const cells = row.children;
+            const categoria = clean(row.querySelector('[data-comb-classification-column]')?.textContent) || 'Sin clasificación';
+            const dueno = porDuenos ? clean(row.querySelector('[data-comb-owner-column]')?.textContent) : '';
+            return {
+                id: Number(cells[0].textContent),
+                tipo,
+                fechaEmision,
+                emision: [getCellExportText(cells[12]), row.dataset.horaEmision].filter(Boolean).join(' '),
+                productoId,
+                producto: clean(cells[5].textContent),
+                clasificacion: categoria,
+                factura: tipo === 'ENTRADA' ? cells[13].textContent.match(patronFactura)?.[0].toUpperCase() : null,
+                unidad: clean(cells[6].textContent),
+                nota: getCellExportText(cells[3]),
+                grifoId: row.dataset.grifoId,
+                grifo: clean(cells[4].textContent),
+                placa: clean(cells[7].textContent),
+                dueno: dueno === '—' || dueno === '-' ? '' : dueno,
+                observacion: getCellExportText(cells[13]),
+                numeroMovimientos: 1,
+                // Los enteros conservan los decimales de las columnas MySQL al sumar.
+                cantidad: Math.round(Number(cantidad) * 1000),
+                monto: Math.round(Number(monto) * 10000)
+            };
+        });
+
+    const compararProductoTipo = (a, b) => a.producto.localeCompare(b.producto, 'es-PE')
+        || Number(a.productoId) - Number(b.productoId) || a.tipo.localeCompare(b.tipo);
+
+    const acumularTotales = (destino, origen) => {
+        destino.numeroMovimientos += origen.numeroMovimientos;
+        destino.cantidad += origen.cantidad;
+        destino.monto += origen.monto;
+    };
+
+    const filasConsolidadoDuenos = (movimientos, porClasificacion) => {
+        const totales = new Map();
+        for (const { dueno, clasificacion, unidad, numeroMovimientos, cantidad, monto } of movimientos) {
+            if (!totales.has(dueno)) {
+                totales.set(dueno, { dueno, numeroMovimientos: 0, cantidad: 0, monto: 0, clasificaciones: new Map() });
+            }
+            const total = totales.get(dueno);
+            const enGalones = unidadesGalon.has(normalize(unidad).replace(/\.$/, ''));
+            const valores = { numeroMovimientos, cantidad: enGalones ? cantidad : 0, monto };
+            acumularTotales(total, valores);
+            if (porClasificacion) {
+                if (!total.clasificaciones.has(clasificacion)) {
+                    total.clasificaciones.set(clasificacion, { numeroMovimientos: 0, cantidad: 0, monto: 0 });
+                }
+                acumularTotales(total.clasificaciones.get(clasificacion), valores);
+            }
+        }
+        const ordenados = Array.from(totales.values()).sort((a, b) =>
+            Number(!a.dueno) - Number(!b.dueno) || a.dueno.localeCompare(b.dueno, 'es-PE'));
+        return ordenados.flatMap((total) => {
+            const dueno = total.dueno || 'Sin dueño';
+            const fila = (grupo, clasificacion, clase) => ({
+                clase, grupo, etiquetas: porClasificacion ? [dueno, clasificacion] : [dueno]
+            });
+            const detalle = Array.from(total.clasificaciones).sort(([a], [b]) => a.localeCompare(b, 'es-PE'));
+            return [
+                fila(total, 'Total del dueño', porClasificacion ? 'subtotal' : ''),
+                ...detalle.map(([clasificacion, grupo]) => fila(grupo, clasificacion, 'clasificacion'))
+            ];
+        });
+    };
+
+    const celdasDueno = ({ etiquetas, grupo }) => [
+        ...etiquetas, formatoMovimientos.format(grupo.numeroMovimientos), ...totalesResumen(grupo, formatoSoles)
+    ];
+
+    const agruparResumen = (movimientos, porClasificacion = false) => {
+        const grupos = new Map();
+        movimientos.forEach((mov) => {
+            const key = JSON.stringify([mov.fechaEmision, mov.productoId, mov.tipo, porClasificacion ? mov.clasificacion : '']);
+            if (!grupos.has(key)) grupos.set(key, { ...mov, numeroMovimientos: 0, cantidad: 0, monto: 0, movimientos: [] });
+            const grupo = grupos.get(key);
+            acumularTotales(grupo, mov);
+            grupo.movimientos.push(mov);
+        });
+        return Array.from(grupos.values()).sort((a, b) =>
+            (a.fechaEmision || '9999-99-99').localeCompare(b.fechaEmision || '9999-99-99')
+            || compararProductoTipo(a, b)
+            || (porClasificacion ? a.clasificacion.localeCompare(b.clasificacion, 'es-PE') : 0));
+    };
+
+    const sumarPorProductoTipo = (grupos, porClasificacion) => {
+        const totales = new Map();
+        for (const grupo of grupos) {
+            const { productoId, producto, unidad, tipo, clasificacion } = grupo;
+            const clave = JSON.stringify([productoId, unidad, tipo]);
+            if (!totales.has(clave)) {
+                totales.set(clave, {
+                    productoId, producto, unidad, tipo, numeroMovimientos: 0, cantidad: 0, monto: 0, categorias: new Map()
+                });
+            }
+            const total = totales.get(clave);
+            acumularTotales(total, grupo);
+            if (porClasificacion) {
+                if (!total.categorias.has(clasificacion)) {
+                    total.categorias.set(clasificacion, { numeroMovimientos: 0, cantidad: 0, monto: 0 });
+                }
+                acumularTotales(total.categorias.get(clasificacion), grupo);
+            }
+        }
+        return Array.from(totales.values()).sort(compararProductoTipo).flatMap(({ categorias, ...total }) => {
+            if (!porClasificacion) return [total];
+            const desglose = Array.from(categorias, ([clasificacion, importes]) => ({ ...total, clasificacion, ...importes }))
+                .sort((a, b) => a.clasificacion.localeCompare(b.clasificacion, 'es-PE'));
+            if (desglose.length > 1) desglose.push(total);
+            return desglose;
+        });
+    };
+
+    const prepararResumenMensual = (grupos, porClasificacion) => {
+        const meses = new Map();
+        const sinEmision = [];
+        for (const grupo of grupos) {
+            if (!grupo.fechaEmision) {
+                sinEmision.push(grupo);
+                continue;
+            }
+            const mes = grupo.fechaEmision.slice(0, 7);
+            if (!meses.has(mes)) meses.set(mes, []);
+            meses.get(mes).push(grupo);
+        }
+        const secciones = Array.from(meses, ([mes, diarios]) => {
+            const nombre = formatoMes.format(new Date(`${mes}-01T00:00:00Z`));
+            return {
+                titulo: nombre[0].toUpperCase() + nombre.slice(1),
+                diarios,
+                totales: sumarPorProductoTipo(diarios, porClasificacion)
+            };
+        });
+        if (sinEmision.length) secciones.push({ titulo: 'Sin emisión', diarios: sinEmision, totales: [] });
+        if (meses.size > 1) {
+            secciones.push({
+                titulo: 'Total de los meses mostrados',
+                diarios: [],
+                totales: sumarPorProductoTipo(Array.from(meses.values()).flat(), porClasificacion),
+                acumulado: true
+            });
+        }
+        return secciones;
+    };
+
+    const filasResumenMensual = (secciones, tipo) => secciones.flatMap(({ titulo, diarios, totales, acumulado }) => {
+        const delTipo = (grupo) => !tipo || grupo.tipo === tipo;
+        const filas = diarios.filter(delTipo).map((grupo) => ({
+            texto: fechaResumen(grupo.fechaEmision), clase: 'diario', grupo
+        }));
+        const sumas = totales.filter(delTipo).map((grupo) => ({
+            texto: acumulado ? 'Total' : 'Subtotal mensual', clase: acumulado ? 'total' : 'subtotal', grupo
+        }));
+        if (!filas.length && !sumas.length) return [];
+        return [{ texto: titulo, clase: acumulado ? 'acumulado' : 'mes' }, ...filas, ...sumas];
+    });
+
+    const columnasResumenEmision = (porClasificacion) => [
+        'Fecha de emisión', 'Tipo', 'Producto', ...(porClasificacion ? ['Clasificación'] : []),
+        'Und.', 'Movimientos', 'Cantidad', 'Importe (S/)'
+    ];
+    const columnasDuenos = (porClasificacion) => [
+        'Dueño', ...(porClasificacion ? ['Clasificación'] : []), 'Movimientos', 'Galones', 'Importe (S/)'
+    ];
+    const etiquetasResumen = (grupo, porClasificacion) => [
+        grupo.producto,
+        ...(porClasificacion ? [grupo.clasificacion || 'Todas las seleccionadas'] : []),
+        grupo.unidad
+    ];
+    const celdasResumen = (grupo, porClasificacion, formatoMonto) => [
+        ...etiquetasResumen(grupo, porClasificacion),
+        formatoMovimientos.format(grupo.numeroMovimientos),
+        ...totalesResumen(grupo, formatoMonto)
+    ];
+
+    const resaltarEtiquetaPdf = (cell) => {
+        const color = coloresEtiquetasPdf.get(cell.raw);
+        if (color) Object.assign(cell.styles, { fontStyle: 'bold', textColor: color });
+    };
+
+    const observacionResumenPdf = (content) => {
+        if (!patronObservacionPdf.test(content)) return content;
+        const palabras = content.split(' ').map((palabra) => palabra.split(patronObservacionPdf)
+            .flatMap((texto, index) => texto ? [{
+                texto,
+                color: index % 2 ? (/^VDC-/i.test(texto) ? negroPdf : rojoPdf) : undefined
+            }] : []));
+        return { content, palabras };
+    };
+
+    const ajustarTextoPdf = (doc, palabras, estilos, ancho) => {
+        let linea = [];
+        let anchoLinea = 0;
+        const lineas = [linea];
+        const nuevaLinea = () => {
+            linea = [];
+            lineas.push(linea);
+            anchoLinea = 0;
+        };
+        const agregar = (texto, color, anchoParte) => {
+            const anterior = linea.at(-1);
+            if (anterior && anterior.color === color) {
+                anterior.texto += texto;
+                anterior.ancho += anchoParte;
+            } else {
+                linea.push({ texto, color, ancho: anchoParte });
+            }
+            anchoLinea += anchoParte;
+        };
+
+        doc.setFont(estilos.font, estilos.fontStyle);
+        const espacio = doc.getTextWidth(' ');
+        for (const palabra of palabras) {
+            if (palabra === null) {
+                nuevaLinea();
+                continue;
+            }
+            const partes = palabra.map(({ texto, color }) => {
+                doc.setFont(estilos.font, color ? 'bold' : estilos.fontStyle);
+                return { texto, color, ancho: doc.getTextWidth(texto) };
+            });
+            const anchoPalabra = partes.reduce((suma, parte) => suma + parte.ancho, 0);
+            if (linea.length && anchoLinea + espacio + anchoPalabra > ancho) nuevaLinea();
+            if (linea.length) agregar(' ', undefined, espacio);
+            for (const parte of partes) {
+                if (anchoLinea + parte.ancho <= ancho) {
+                    agregar(parte.texto, parte.color, parte.ancho);
+                    continue;
+                }
+                doc.setFont(estilos.font, parte.color ? 'bold' : estilos.fontStyle);
+                for (const caracter of parte.texto) {
+                    const anchoCaracter = doc.getTextWidth(caracter);
+                    if (linea.length && anchoLinea + anchoCaracter > ancho) nuevaLinea();
+                    agregar(caracter, parte.color, anchoCaracter);
+                }
+            }
+        }
+        doc.setFont(estilos.font, estilos.fontStyle);
+        return lineas;
+    };
+
+    const dibujarTextoPdf = (doc, cell, texto) => {
+        const lineas = texto.lineas.slice(texto.siguiente, texto.siguiente + cell.text.length);
+        texto.siguiente += lineas.length;
+        const { styles } = cell;
+        const punto = cell.getTextPos();
+        const altoLinea = styles.fontSize * doc.getLineHeightFactor() / doc.internal.scaleFactor;
+        let y = punto.y - (lineas.length - 1) * altoLinea / 2;
+        for (const linea of lineas) {
+            let x = punto.x;
+            for (const parte of linea) {
+                const color = parte.color ?? styles.textColor;
+                doc.setFont(styles.font, parte.color ? 'bold' : styles.fontStyle);
+                doc.setTextColor(...(Array.isArray(color) ? color : [color]));
+                doc.text(parte.texto, x, y, { baseline: 'middle' });
+                x += parte.ancho;
+            }
+            y += altoLinea;
+        }
+    };
+
+    const nombreResumenEmision = () => {
+        const sufijo = (report.fileBase || '').replace(/^Movimientos_Combustible_/, '');
+        return `Combustible_por_emision${sufijo ? '_' + sufijo : ''}`;
+    };
+
+    const patronVdc = /(?<![\p{L}\p{N}_])VDC-([0-9]+)(?![\p{L}\p{N}_])/iu;
+    const compararVdc = new Intl.Collator('es-PE', { numeric: true }).compare;
+    const horaEmision = (mov) => mov.emision.split(' ')[1] || '';
+
+    const ordenarDiaPorHoraVdc = (movimientos) => {
+        const filas = movimientos.map((mov) => ({
+            mov, hora: horaEmision(mov), vdc: mov.observacion.match(patronVdc)?.[1] || ''
+        }));
+        const conHora = filas.filter((fila) => fila.hora).sort((a, b) =>
+            a.hora.localeCompare(b.hora) || compararVdc(a.vdc, b.vdc) || a.mov.id - b.mov.id);
+        conHora.forEach((fila, indice) => { fila.indice = indice; });
+        const conVdc = filas.filter((fila) => fila.vdc).sort((a, b) =>
+            compararVdc(a.vdc, b.vdc) || Number(!a.hora) - Number(!b.hora) || a.mov.id - b.mov.id);
+
+        // Al recorrer los VDC, avanzamos por las horas reales sin retroceder si un código está fuera de secuencia.
+        // Un VDC sin hora sigue al último código menor o igual ya ubicado, sin asignarle una hora ficticia.
+        const orden = [];
+        let siguiente = 0;
+        while (siguiente < conHora.length && !conHora[siguiente].vdc) orden.push(conHora[siguiente++].mov);
+        for (const fila of conVdc) {
+            if (!fila.hora) {
+                orden.push(fila.mov);
+                continue;
+            }
+            while (siguiente <= fila.indice) orden.push(conHora[siguiente++].mov);
+        }
+        while (siguiente < conHora.length) orden.push(conHora[siguiente++].mov);
+        const sinReferencia = filas.filter((fila) => !fila.hora && !fila.vdc).map((fila) => fila.mov);
+        return orden.concat(sinReferencia.sort((a, b) => a.id - b.id));
+    };
+
+    const etiquetaSalida = (clase) => `Salidas [${clase}]`;
+    const prepararDetalleEntreEntradas = (grupos) => {
+        const dias = new Map();
+        for (const grupo of grupos) {
+            if (!dias.has(grupo.fechaEmision)) dias.set(grupo.fechaEmision, []);
+            dias.get(grupo.fechaEmision).push(...grupo.movimientos);
+        }
+
+        // Ambos formatos usan la misma secuencia de movimientos y cierres, con cantidades en milésimas.
+        const filas = [];
+        const vacio = () => ({ numeroMovimientos: 0, cantidad: 0, monto: 0 });
+        const abiertos = new Map();
+        const cerrar = (periodo, siguiente = null) => filas.push({ cierre: periodo, siguiente });
+        const cerrarPendientes = () => {
+            for (const periodo of abiertos.values()) cerrar(periodo);
+            abiertos.clear();
+        };
+        for (const [fecha, movimientos] of dias) {
+            // Sin emisión va al final y no puede prolongar ni abrir un período fechado.
+            if (!fecha) cerrarPendientes();
+            for (const mov of ordenarDiaPorHoraVdc(movimientos)) {
+                const clave = JSON.stringify([mov.productoId, mov.unidad, mov.grifoId || mov.grifo]);
+                const entrada = mov.tipo === 'ENTRADA';
+                let periodo = abiertos.get(clave);
+                if (!periodo || (entrada && fecha)) {
+                    if (periodo) cerrar(periodo, mov);
+                    periodo = {
+                        referencia: mov,
+                        nombre: !fecha ? 'Sin emisión' : entrada ? `Entrada #${mov.id}` : 'Sin entrada previa visible',
+                        inicio: entrada && fecha ? mov : null,
+                        entradas: vacio(), salidas: vacio(), porClase: new Map(),
+                        diferencia: 0, sinHora: 0
+                    };
+                    abiertos.set(clave, periodo);
+                }
+                if (entrada) {
+                    acumularTotales(periodo.entradas, mov);
+                } else {
+                    acumularTotales(periodo.salidas, mov);
+                    if (!periodo.porClase.has(mov.clasificacion)) periodo.porClase.set(mov.clasificacion, vacio());
+                    acumularTotales(periodo.porClase.get(mov.clasificacion), mov);
+                    if (fecha && !horaEmision(mov)) periodo.sinHora++;
+                }
+                const neto = entrada ? mov.cantidad : -mov.cantidad;
+                periodo.diferencia += neto;
+                filas.push({ mov, periodo: periodo.nombre, neto });
+            }
+        }
+        cerrarPendientes();
+        return filas;
+    };
+
+    const filaSubtotalPdf = (lineas, total) => {
+        const palabras = [];
+        for (const linea of lineas) {
+            if (palabras.length) palabras.push(null);
+            linea.forEach(({ texto, color }, index) => {
+                if (index) palabras.push([{ texto: '·' }]);
+                for (const palabra of texto.split(' ')) palabras.push([{ texto: palabra, color }]);
+            });
+        }
+        const content = lineas.map((linea) => linea.map(({ texto }) => texto).join(' · ')).join('\n');
+        return [{ content, colSpan: 9, palabras }, ...totalesResumen(total, formatoSoles)];
+    };
+
+    const fechaLimite = (mov) => mov.emision + (horaEmision(mov) ? '' : ' sin hora');
+
+    // Una sola fila indivisible mantiene juntos el desglose y la diferencia, incluso al cambiar de página.
+    const bloquePeriodoPdf = (doc, ancho, periodo) => {
+        const { inicio, nombre, referencia, porClase } = periodo;
+        const factura = inicio?.factura ? `Factura ${inicio.factura}` : 'Sin factura identificada';
+        const encabezado = inicio ? `Cierre de la entrada #${inicio.id}   ·   ${fechaLimite(inicio)}     |     ${factura}` : nombre;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        const titulo = doc.splitTextToSize(encabezado, ancho * .56 - 6);
+        const producto = doc.splitTextToSize(`${referencia.producto}   ·   ${referencia.grifo}`, ancho * .44 - 6);
+        const altoTitulo = 4 + Math.max(titulo.length, producto.length) * 3.4;
+        const clases = [...porClase.keys()].sort((a, b) => a.localeCompare(b, 'es-PE'));
+        const filas = 1 + clases.length + (clases.length === 1 ? 0 : 1);
+        const altoFila = 6.5;
+        const altoCabecera = 6;
+        return [{
+            content: '', colSpan: 11, periodo, titulo, producto, altoTitulo, clases, altoCabecera, altoFila,
+            styles: { minCellHeight: altoTitulo + altoCabecera + filas * altoFila + 9, cellPadding: 0 }
+        }];
+    };
+
+    const dibujarPeriodoPdf = (doc, cell) => {
+        const { periodo, titulo, producto, altoTitulo, clases, altoCabecera, altoFila } = cell.raw;
+        const { entradas, salidas, porClase, diferencia, referencia, sinHora } = periodo;
+        const { x, y, width: ancho } = cell;
+        const cuerpo = y + altoTitulo;
+        const fin = x + ancho;
+        const tinta = [18, 42, 64];
+        const tenue = [69, 90, 110];
+        const colorNeto = diferencia < 0 ? rojoPdf : diferencia > 0 ? verdePdf : tinta;
+        const texto = (valor, px, py, size, color, align = 'left', bold = false) => {
+            doc.setFont('helvetica', bold ? 'bold' : 'normal');
+            doc.setFontSize(size);
+            doc.setTextColor(...color);
+            doc.text(valor, px, py, { align, baseline: 'middle' });
+        };
+        const cantidad = (valor) => formatoCantidad.format(valor / 1000);
+        const colMov = x + ancho * .52;
+        const colCantidad = x + ancho * .77;
+        const colImporte = fin - 4;
+
+        doc.setFillColor(224, 235, 245);
+        doc.rect(x, y, ancho, altoTitulo, 'F');
+        titulo.forEach((linea, i) => texto(linea, x + 3, y + 3.7 + i * 3.4, 8, tinta, 'left', true));
+        producto.forEach((linea, i) => texto(linea, fin - 3, y + 3.7 + i * 3.4, 8, tinta, 'right', true));
+
+        doc.setFillColor(239, 244, 249);
+        doc.rect(x, cuerpo, ancho, altoCabecera, 'F');
+        const cabecera = cuerpo + altoCabecera / 2;
+        texto('Concepto', x + 10, cabecera, 7.5, tenue, 'left', true);
+        texto('Movimientos', colMov, cabecera, 7.5, tenue, 'center', true);
+        texto(`Cantidad (${referencia.unidad})`, colCantidad, cabecera, 7.5, tenue, 'right', true);
+        texto('Importe', colImporte, cabecera, 7.5, tenue, 'right', true);
+
+        let py = cuerpo + altoCabecera;
+        const fila = (signo, etiqueta, grupo, color) => {
+            const totalSalidas = grupo === salidas || (clases.length === 1 && grupo !== entradas);
+            const sinHoraTexto = totalSalidas && sinHora ? `  (${sinHora} sin hora)` : '';
+            doc.setFillColor(...(!signo ? [237, 242, 247] : [250, 252, 254]));
+            doc.rect(x, py, ancho, altoFila, 'F');
+            const medio = py + altoFila / 2;
+            texto(signo, x + 5, medio, 11, color, 'center', true);
+            texto(etiqueta, x + 10, medio, 8.5, color, 'left', true);
+            texto(formatoMovimientos.format(grupo.numeroMovimientos) + sinHoraTexto, colMov, medio, 8, tenue, 'center');
+            texto(cantidad(grupo.cantidad), colCantidad, medio, 8.5, tinta, 'right', true);
+            texto(formatoSoles.format(grupo.monto / 10000), colImporte, medio, 8.5, tinta, 'right');
+            py += altoFila;
+        };
+        fila('+', entradas.numeroMovimientos > 1 ? 'Entradas' : 'Entrada', entradas, verdePdf);
+        for (const clase of clases) {
+            const color = clase === 'NO HAY SIGUIENTE CORRELATIVO' ? [146, 64, 14] : coloresEtiquetasPdf.get(clase) || tinta;
+            fila('–', etiquetaSalida(clase), porClase.get(clase), color);
+        }
+        // Con una sola clasificación, su fila ya contiene el total.
+        if (clases.length !== 1) fila('', 'Total de salidas', salidas, tinta);
+
+        doc.setFillColor(...(diferencia < 0 ? [255, 240, 237] : [228, 245, 237]));
+        doc.rect(x, py, ancho, 9, 'F');
+        const neto = (diferencia > 0 ? '+' : '') + cantidad(diferencia);
+        texto('=', x + 5, py + 4.5, 11, colorNeto, 'center', true);
+        texto('Diferencia del período', x + 10, py + 4.5, 9, colorNeto, 'left', true);
+        texto(`${cantidad(entradas.cantidad)} – ${cantidad(salidas.cantidad)}`, colMov, py + 4.5, 8.5, tinta, 'center');
+        texto(`${neto} ${referencia.unidad}`, colImporte, py + 4.5, 11, colorNeto, 'right', true);
+    };
+
+    const exportResumenPdf = async (grupos, secciones, contexto) => {
+        const doc = await window.eycPDF.createDocument({
+            orientation: 'landscape',
+            title: 'COMBUSTIBLE POR FECHA DE EMISIÓN',
+            docCode: report.docCode || 'COM_RPT_HIST_COMB',
+            userName: report.generatedBy || '',
+            dni: report.dni || '',
+            companyName: 'E & C AUTOSERVICIOS S.A.C.',
+            logoLeft: null,
+            logoRight: report.logoRight,
+            useCover: false,
+            content: function (doc) {
+                const left = 12.7;
+                const right = 12.7;
+                const width = doc.internal.pageSize.getWidth() - left - right;
+                const layout = {
+                    margin: { left, right, top: 32, bottom: 22 },
+                    rowPageBreak: 'avoid',
+                    styles: { fontSize: 8, cellPadding: 1.4, valign: 'middle', overflow: 'linebreak' },
+                    headStyles: { fillColor: [18, 42, 64], textColor: 255 },
+                    alternateRowStyles: { fillColor: [245, 248, 252] }
+                };
+                const titulo = (texto, y) => {
+                    doc.setFont('helvetica', 'bold');
+                    doc.setFontSize(12);
+                    doc.setTextColor(18, 42, 64);
+                    doc.text(texto, left, y);
+                };
+                titulo('Resumen por fecha de emisión', 36);
+                drawFilters(doc, left, 40, width, contexto.filtros);
+                doc.setFont('helvetica', 'normal');
+                doc.setFontSize(8);
+                doc.text(contexto.alcance, left, 63);
+                const filasResumen = filasResumenMensual(secciones);
+                const columnasResumen = columnasResumenEmision(contexto.porClasificacion);
+                const numeroColumnas = columnasResumen.length;
+                const estilosResumen = {
+                    mes: { fillColor: [224, 235, 245], fontStyle: 'bold' },
+                    subtotal: { fillColor: [237, 246, 242], fontStyle: 'bold' },
+                    acumulado: { fillColor: [30, 65, 90], textColor: 255, fontStyle: 'bold' },
+                    total: { fillColor: [223, 239, 231], fontStyle: 'bold' }
+                };
+                doc.autoTable({
+                    ...layout,
+                    startY: 70,
+                    head: [columnasResumen],
+                    body: filasResumen.map(({ texto, grupo }) => grupo
+                        ? [texto, tipoResumen[grupo.tipo], ...celdasResumen(grupo, contexto.porClasificacion, formatoSoles)]
+                        : [{ content: texto, colSpan: numeroColumnas }]),
+                    columnStyles: {
+                        [numeroColumnas - 3]: { halign: 'right' },
+                        [numeroColumnas - 2]: { halign: 'right' },
+                        [numeroColumnas - 1]: { halign: 'right' }
+                    },
+                    didParseCell: (data) => {
+                        if (data.section !== 'body') return;
+                        const estilo = estilosResumen[filasResumen[data.row.index].clase];
+                        if (estilo) Object.assign(data.cell.styles, estilo);
+                        if (data.column.index === 1 || (contexto.porClasificacion && data.column.index === 3)) {
+                            resaltarEtiquetaPdf(data.cell);
+                        }
+                    }
+                });
+
+                const textosDetalle = new WeakMap();
+                const detalle = [];
+                const agregarMovimiento = (mov) => {
+                    const fecha = mov.fechaEmision ? mov.emision : fechaResumen(mov.fechaEmision);
+                    const sinHora = contexto.entreEntradas && mov.fechaEmision && !horaEmision(mov);
+                    detalle.push([
+                        sinHora ? { content: `${fecha}\nSin hora`, styles: { textColor: [137, 60, 18] } } : fecha,
+                        mov.id, tipoResumen[mov.tipo], mov.producto, mov.unidad, mov.nota,
+                        mov.grifo, mov.placa, observacionResumenPdf(mov.observacion),
+                        ...totalesResumen(mov, formatoSoles)
+                    ]);
+                };
+                const agregarSubtotal = (grupo) => {
+                    const fecha = fechaResumen(grupo.fechaEmision);
+                    const tipo = tipoResumen[grupo.tipo];
+                    const subtotal = [
+                        { texto: 'Subtotal' }, { texto: fecha }, { texto: tipo, color: coloresEtiquetasPdf.get(tipo) },
+                        { texto: `${grupo.producto} ${grupo.unidad}` }
+                    ];
+                    if (contexto.porClasificacion) {
+                        subtotal.push({ texto: grupo.clasificacion, color: coloresEtiquetasPdf.get(grupo.clasificacion) });
+                    }
+                    subtotal.push({ texto: textoMovimientos(grupo.numeroMovimientos) });
+                    detalle.push(filaSubtotalPdf([subtotal], grupo));
+                };
+                if (contexto.entreEntradas) {
+                    for (const { mov, cierre } of contexto.entreEntradas) {
+                        if (mov) agregarMovimiento(mov);
+                        else detalle.push(bloquePeriodoPdf(doc, width, cierre));
+                    }
+                } else {
+                    for (const grupo of grupos) {
+                        grupo.movimientos.slice().sort((a, b) => a.id - b.id).forEach(agregarMovimiento);
+                        agregarSubtotal(grupo);
+                    }
+                }
+                doc.addPage();
+                titulo(contexto.entreEntradas ? 'Movimientos y diferencias entre entradas'
+                    : 'Detalle de movimientos por fecha de emisión', 36);
+                if (contexto.entreEntradas) {
+                    doc.setFont('helvetica', 'normal');
+                    doc.setFontSize(8);
+                    doc.text('Cada salida seleccionada se resta una sola vez de la entrada. La posición de las filas sin hora es orientativa y se basa en el VDC cuando existe.', left, 41);
+                }
+                // El espacio forma parte de la entrada para que no quede suelto al cambiar de página.
+                const espacioEntrada = 6;
+                const separarEntrada = (row) => contexto.entreEntradas && row.index > 0 && row.raw[2] === tipoResumen.ENTRADA;
+                doc.autoTable({
+                    ...layout,
+                    startY: contexto.entreEntradas ? 45 : 41,
+                    head: [['Fecha de emisión', 'Mov.', 'Tipo', 'Producto', 'Und.', 'Nota', 'Grifo', 'Placa',
+                        'Observación', 'Cantidad', 'Importe (S/)']],
+                    body: detalle,
+                    styles: { ...layout.styles, fontSize: 7, cellPadding: 1.1 },
+                    columnStyles: Object.fromEntries([25, 13, 17, 39, 11, 21, 26, 24, 51, 21, 23]
+                        .map((cellWidth, column) => [column, { cellWidth, ...(column >= 9 ? { halign: 'right' } : {}) }])),
+                    didParseCell: (data) => {
+                        if (data.section !== 'body') return;
+                        const { cell, column } = data;
+                        if (separarEntrada(data.row)) {
+                            cell.styles.cellPadding = { top: 1.1 + espacioEntrada, bottom: 1.1, left: 1.1, right: 1.1 };
+                            cell.styles.fillColor = [239, 248, 244];
+                        }
+                        if (data.row.raw[0].colSpan === 9) {
+                            cell.styles.fillColor = [221, 235, 248];
+                            cell.styles.fontStyle = 'bold';
+                        } else if (column.index === 2) {
+                            resaltarEtiquetaPdf(cell);
+                        }
+                        if (!cell.raw.palabras) return;
+                        cell.styles.overflow = (_text, ancho) => {
+                            const lineas = ajustarTextoPdf(doc, cell.raw.palabras, cell.styles, ancho);
+                            textosDetalle.set(cell.raw, { lineas, siguiente: 0 });
+                            // AutoTable pagina por cantidad de líneas. El texto se dibuja con sus estilos en didDrawCell.
+                            return lineas.map(() => '');
+                        };
+                    },
+                    didDrawCell: ({ cell, row, column, section }) => {
+                        if (section === 'body' && column.index === 10 && separarEntrada(row)) {
+                            doc.setFillColor(255, 255, 255);
+                            doc.rect(left, cell.y, width, espacioEntrada, 'F');
+                        }
+                        if (cell.raw.periodo) return dibujarPeriodoPdf(doc, cell);
+                        const texto = textosDetalle.get(cell.raw);
+                        if (texto && cell.text.length) dibujarTextoPdf(doc, cell, texto);
+                    }
+                });
+
+                if (contexto.consolidadoDuenos.length) {
+                    const columnas = columnasDuenos(contexto.porClasificacion);
+                    const columnaMovimientos = columnas.length - 3;
+                    let y = doc.lastAutoTable.finalY + 8;
+                    if (y + 24 > doc.internal.pageSize.getHeight() - layout.margin.bottom) {
+                        doc.addPage();
+                        y = 36;
+                    }
+                    titulo('Consolidado por dueño', y);
+                    doc.autoTable({
+                        ...layout,
+                        startY: y + 5,
+                        head: [columnas],
+                        body: contexto.consolidadoDuenos.map(celdasDueno),
+                        columnStyles: {
+                            [columnaMovimientos]: { halign: 'right', cellWidth: 40 },
+                            [columnaMovimientos + 1]: { halign: 'right', cellWidth: 40 },
+                            [columnaMovimientos + 2]: { halign: 'right', cellWidth: 48 }
+                        },
+                        didParseCell: (data) => {
+                            if (data.section !== 'body') return;
+                            const { clase } = contexto.consolidadoDuenos[data.row.index];
+                            if (clase === 'subtotal') Object.assign(data.cell.styles, estilosResumen.subtotal);
+                            if (clase === 'clasificacion' && data.column.index === 0) data.cell.styles.textColor = [84, 101, 122];
+                            if (clase === 'clasificacion' && data.column.index === 1) resaltarEtiquetaPdf(data.cell);
+                        }
+                    });
+                }
+            }
+        });
+        doc.save(`${nombreResumenEmision()}.pdf`);
+    };
+
+    const exportResumenExcel = (grupos, secciones, { filtros, alcance, porClasificacion, consolidadoDuenos, entreEntradas }) => {
+        const { utils, writeFile } = window.XLSX;
+        const libro = utils.book_new();
+        const porDuenos = consolidadoDuenos.length > 0;
+        const anchos = {
+            'Fecha de emisión': 24, Producto: 36, Clasificación: 36, 'Und.': 10, 'Mov.': 12,
+            Grifo: 32, Dueño: 38, Observación: 60, 'Importe (S/)': 22,
+            'Período': 29, Factura: 21, Desde: 26, 'Hasta (excl.)': 26,
+            'Total de salidas': 21, 'Diferencia': 18, 'Cantidad neta': 18
+        };
+        const agregarHoja = (nombre, columnas, filas, filtrar = false, nota = '', colores = null) => {
+            const encabezado = [[`Combustible por fecha de emisión · ${nombre}`], [filtros], [alcance], nota ? [nota] : []];
+            const hoja = utils.aoa_to_sheet([...encabezado, columnas, ...filas]);
+            hoja['!cols'] = columnas.map((columna) => ({ wch: anchos[columna] || Math.max(16, columna.length + 4) }));
+            if (colores) {
+                columnas.forEach((nombre, c) => {
+                    const color = colores.get(nombre);
+                    if (!color) return;
+                    hoja[utils.encode_cell({ r: encabezado.length, c })].z = `General;General;General;${color}@`;
+                    for (let i = 1; i <= filas.length; i++) {
+                        const celda = hoja[utils.encode_cell({ r: encabezado.length + i, c })];
+                        celda.z = color + (celda.z || '#,##0');
+                    }
+                });
+            }
+            if (filtrar) {
+                hoja['!autofilter'] = { ref: utils.encode_range({
+                    s: { r: encabezado.length, c: 0 },
+                    e: { r: encabezado.length + filas.length, c: columnas.length - 1 }
+                }) };
+            }
+            utils.book_append_sheet(libro, hoja, nombre);
+        };
+        const fechaExcel = (iso, emision) => {
+            if (!iso) return 'Sin emisión';
+            if (iso < '1900-03-01') return emision || fechaResumen(iso);
+            const hora = emision?.split(' ')[1];
+            const formato = entreEntradas && emision && !hora ? 'dd/mm/yyyy" Sin hora"' : 'dd/mm/yyyy';
+            return { t: 'd', v: new Date(`${iso}T${hora || '00:00'}`), z: hora ? 'dd/mm/yyyy hh:mm' : formato };
+        };
+        const cantidadExcel = (cantidad, conSigno = false) => ({
+            t: 'n', v: cantidad / 1000, z: conSigno ? '"+ "#,##0.000;[Red]"- "#,##0.000;0.000' : '#,##0.000'
+        });
+        const importeExcel = (monto, formato = '"S/ "#,##0.00') => ({ t: 'n', v: monto / 10000, z: formato });
+        const valoresExcel = (grupo, formato = '"S/ "#,##0.0000') => [
+            cantidadExcel(grupo.cantidad), importeExcel(grupo.monto, formato)
+        ];
+
+        const resumen = filasResumenMensual(secciones).map(({ texto, clase, grupo }) => {
+            if (!grupo) return [texto];
+            return [
+                clase === 'diario' ? fechaExcel(grupo.fechaEmision) : texto,
+                tipoResumen[grupo.tipo], ...etiquetasResumen(grupo, porClasificacion),
+                grupo.numeroMovimientos, ...valoresExcel(grupo)
+            ];
+        });
+        agregarHoja('Resumen', columnasResumenEmision(porClasificacion), resumen);
+
+        // Una fila por movimiento para poder filtrar y sumar sin duplicar subtotales.
+        const columnasDetalle = [
+            'Fecha de emisión', 'Mov.', 'Tipo', 'Producto', ...(porClasificacion ? ['Clasificación'] : []),
+            'Und.', 'Nota', 'Grifo', 'Placa', ...(porDuenos ? ['Dueño'] : []), 'Observación', 'Cantidad', 'Importe (S/)',
+            ...(entreEntradas ? ['Período', 'Cantidad neta'] : [])
+        ];
+        const filas = entreEntradas || grupos.flatMap((grupo) =>
+            grupo.movimientos.slice().sort((a, b) => a.id - b.id).map((mov) => ({ mov })));
+        const detalle = filas.filter((fila) => fila.mov).map(({ mov, periodo, neto }) => [
+            fechaExcel(mov.fechaEmision, mov.emision), mov.id, tipoResumen[mov.tipo], ...etiquetasResumen(mov, porClasificacion),
+            mov.nota, mov.grifo, mov.placa, ...(porDuenos ? [mov.dueno || 'Sin dueño'] : []),
+            mov.observacion, ...valoresExcel(mov), ...(entreEntradas ? [periodo, cantidadExcel(neto, true)] : [])
+        ]);
+        agregarHoja('Detalle', columnasDetalle, detalle, true, entreEntradas
+            ? 'Cantidad neta por movimiento. Las entradas suman y todas las salidas seleccionadas restan. Las filas sin hora se ordenan por VDC cuando es posible.'
+            : '');
+
+        if (entreEntradas) {
+            const cierres = filas.filter((fila) => fila.cierre);
+            const clases = [...new Set(cierres.flatMap(({ cierre }) => [...cierre.porClase.keys()]))]
+                .sort((a, b) => a.localeCompare(b, 'es-PE'));
+            const etiquetas = clases.map(etiquetaSalida);
+            const colores = new Map();
+            for (const [clase, color] of [['CORRECTO', '[Color10]'], ['DEVOLUCIÓN', '[Red]'], ['NO HAY SIGUIENTE CORRELATIVO', '[Color53]']]) {
+                const etiqueta = etiquetaSalida(clase);
+                colores.set(etiqueta, color);
+                colores.set(`N.º ${etiqueta}`, color);
+                colores.set(`${etiqueta} (S/)`, color);
+            }
+            const columnas = [
+                'Período', 'Factura', 'Desde', 'Und.', 'Entrada', 'Total de salidas', 'Diferencia',
+                ...etiquetas, 'Hasta (excl.)', 'Producto', 'Grifo', 'N.º entradas',
+                ...etiquetas.map((nombre) => `N.º ${nombre}`), 'N.º total de salidas', 'Salidas sin hora',
+                'Entrada (S/)', ...etiquetas.map((nombre) => `${nombre} (S/)`), 'Total de salidas (S/)'
+            ];
+            const periodos = cierres.map(({ cierre, siguiente }) => {
+                const { nombre, inicio, entradas, salidas, porClase, referencia, diferencia, sinHora } = cierre;
+                const desglose = clases.map((clase) => porClase.get(clase));
+                const hasta = siguiente ? fechaExcel(siguiente.fechaEmision, siguiente.emision) : 'Fin del reporte';
+                return [
+                    nombre, inicio?.factura || null, inicio ? fechaExcel(inicio.fechaEmision, inicio.emision) : null, referencia.unidad,
+                    cantidadExcel(entradas.cantidad), cantidadExcel(salidas.cantidad), cantidadExcel(diferencia, true),
+                    ...desglose.map((grupo) => cantidadExcel(grupo?.cantidad ?? 0)),
+                    referencia.fechaEmision ? hasta : null, referencia.producto, referencia.grifo,
+                    entradas.numeroMovimientos, ...desglose.map((grupo) => grupo?.numeroMovimientos ?? 0),
+                    salidas.numeroMovimientos, sinHora, importeExcel(entradas.monto),
+                    ...desglose.map((grupo) => importeExcel(grupo?.monto ?? 0)), importeExcel(salidas.monto)
+                ];
+            });
+            agregarHoja('Por período', columnas, periodos, true,
+                'Diferencia = entrada − total de salidas. El total incluye todas las clasificaciones seleccionadas. Cada período termina antes de la siguiente entrada.', colores);
+        }
+
+        if (porDuenos) {
+            const duenos = consolidadoDuenos.map(({ etiquetas, grupo }) => [
+                ...etiquetas, grupo.numeroMovimientos, ...valoresExcel(grupo, '"S/ "#,##0.00')
+            ]);
+            agregarHoja('Consolidado por dueño', columnasDuenos(porClasificacion), duenos);
+        }
+        writeFile(libro, `${nombreResumenEmision()}.xlsx`, { compression: true });
+    };
+
+    const initResumenEmision = () => {
+        const dialog = document.querySelector('[data-comb-resumen]');
+        const open = document.querySelector('[data-comb-resumen-open]');
+        if (!dialog || !open) return;
+        const tipo = dialog.querySelector('[data-comb-resumen-tipo]');
+        const producto = dialog.querySelector('[data-comb-resumen-producto]');
+        const filtroClasificacion = dialog.querySelector('[data-comb-resumen-clasificaciones]');
+        const opcionesClasificacion = filtroClasificacion.querySelector('[data-comb-resumen-clasificaciones-opciones]');
+        const columnasClasificacion = dialog.querySelectorAll('[data-comb-resumen-clasificacion-col]');
+        const pdf = dialog.querySelector('[data-comb-resumen-pdf]');
+        const excel = dialog.querySelector('[data-comb-resumen-excel]');
+        const ordenVdc = dialog.querySelector('[data-comb-resumen-orden-vdc]');
+        const notaVdc = dialog.querySelector('[data-comb-resumen-nota-vdc]');
+        ordenVdc.addEventListener('change', () => { notaVdc.hidden = !ordenVdc.checked; });
+        const status = dialog.querySelector('[data-comb-resumen-status]');
+        const error = dialog.querySelector('[data-comb-resumen-error]');
+        const paneles = Array.from(dialog.querySelectorAll('[data-comb-resumen-panel]'));
+        const panelDuenos = dialog.querySelector('[data-comb-resumen-duenos]');
+        const tablaDuenos = panelDuenos.querySelector('tbody');
+        let movimientos = [];
+        let grupos = [];
+        let secciones = [];
+        let consolidadoDuenos = [];
+        let porClasificacion = false;
+        let exportando = false;
+
+        const clasificacionesMarcadas = () => Array.from(opcionesClasificacion.querySelectorAll('input:checked'), (input) => input.value);
+        const actualizarBotones = () => {
+            pdf.disabled = excel.disabled = exportando || !grupos.length;
+        };
+
+        const render = () => {
+            const marcadas = new Set(clasificacionesMarcadas());
+            const seleccion = movimientos.filter((mov) =>
+                (tipo.value === 'TODOS' || mov.tipo === tipo.value)
+                && (producto.value === 'TODOS' || mov.productoId === producto.value)
+                && (!porClasificacion || marcadas.has(mov.clasificacion)));
+            grupos = agruparResumen(seleccion, porClasificacion);
+            secciones = prepararResumenMensual(grupos, porClasificacion);
+            const numeroColumnas = porClasificacion ? 7 : 6;
+            for (const panel of paneles) {
+                const tipoPanel = panel.dataset.combResumenPanel;
+                panel.hidden = tipo.value !== 'TODOS' && tipo.value !== tipoPanel;
+                const tbody = panel.querySelector('tbody');
+                tbody.replaceChildren();
+                if (panel.hidden) continue;
+                filasResumenMensual(secciones, tipoPanel).forEach(({ texto, clase, grupo }) => {
+                    const fila = tbody.insertRow();
+                    fila.className = `comb-resumen-fila--${clase}`;
+                    if (!grupo) {
+                        const cell = fila.insertCell();
+                        cell.colSpan = numeroColumnas;
+                        cell.textContent = texto;
+                        return;
+                    }
+                    [texto, ...celdasResumen(grupo, porClasificacion)]
+                        .forEach((texto, index) => {
+                            const cell = fila.insertCell();
+                            cell.textContent = texto;
+                            if (index >= numeroColumnas - 3) cell.className = 'stock-num';
+                        });
+                });
+                if (!tbody.rows.length) {
+                    const cell = tbody.insertRow().insertCell();
+                    cell.colSpan = numeroColumnas;
+                    cell.textContent = 'Sin movimientos para estos filtros.';
+                }
+            }
+            consolidadoDuenos = panelDuenos.hidden ? [] : filasConsolidadoDuenos(seleccion, porClasificacion);
+            if (!panelDuenos.hidden) {
+                tablaDuenos.replaceChildren();
+                for (const registro of consolidadoDuenos) {
+                    const fila = tablaDuenos.insertRow();
+                    if (registro.clase) fila.className = `comb-resumen-fila--${registro.clase}`;
+                    const celdas = celdasDueno(registro);
+                    celdas.forEach((texto, index) => {
+                        const cell = fila.insertCell();
+                        cell.textContent = texto;
+                        if (index >= celdas.length - 3) cell.className = 'stock-num';
+                    });
+                }
+                if (!consolidadoDuenos.length) {
+                    const cell = tablaDuenos.insertRow().insertCell();
+                    cell.colSpan = porClasificacion ? 5 : 4;
+                    cell.textContent = 'Sin movimientos para estos filtros.';
+                }
+            }
+            status.textContent = textoMovimientos(seleccion.length);
+            actualizarBotones();
+            error.hidden = true;
+        };
+
+        open.addEventListener('click', () => {
+            porClasificacion = Boolean(showClassification?.checked);
+            panelDuenos.hidden = !showOwners?.checked;
+            movimientos = movimientosResumen(!panelDuenos.hidden);
+            filtroClasificacion.hidden = !porClasificacion;
+            dialog.classList.toggle('comb-resumen-dialog--clasificacion', porClasificacion);
+            columnasClasificacion.forEach((columna) => { columna.hidden = !porClasificacion; });
+            opcionesClasificacion.replaceChildren();
+            if (porClasificacion) {
+                const categorias = Array.from(new Set(movimientos.map((mov) => mov.clasificacion)))
+                    .sort((a, b) => a.localeCompare(b, 'es-PE'));
+                for (const categoria of categorias) {
+                    const label = document.createElement('label');
+                    const input = document.createElement('input');
+                    input.type = 'checkbox';
+                    input.value = categoria;
+                    input.checked = true;
+                    label.append(input, categoria);
+                    opcionesClasificacion.append(label);
+                }
+                if (!categorias.length) opcionesClasificacion.textContent = 'No hay clasificaciones disponibles.';
+            }
+            const productos = new Map(movimientos.map((mov) => [mov.productoId, mov.producto]));
+            producto.replaceChildren(new Option('Todos los productos', 'TODOS'));
+            Array.from(productos).sort((a, b) => a[1].localeCompare(b[1], 'es-PE'))
+                .forEach(([id, label]) => producto.add(new Option(label, id)));
+            const tiposVisibles = new Set(movimientos.map((mov) => mov.tipo));
+            tipo.value = tiposVisibles.size === 1 ? movimientos[0].tipo : 'TODOS';
+            producto.value = productos.size === 1 ? movimientos[0].productoId : 'TODOS';
+            render();
+            dialog.showModal();
+            tipo.focus();
+        });
+        const close = () => {
+            dialog.close();
+            open.focus({ preventScroll: true });
+        };
+        dialog.querySelector('[data-comb-resumen-close]').addEventListener('click', close);
+        dialog.addEventListener('cancel', (event) => {
+            event.preventDefault();
+            close();
+        });
+        tipo.addEventListener('change', render);
+        producto.addEventListener('change', render);
+        opcionesClasificacion.addEventListener('change', render);
+        const exportar = async (formato) => {
+            if (!grupos.length || exportando) return;
+            error.hidden = true;
+            const esExcel = formato === 'Excel';
+            const disponible = esExcel ? window.XLSX : window.eycPDF && window.jspdf?.jsPDF;
+            if (!disponible) {
+                error.textContent = `No se pudo cargar el generador ${formato}.`;
+                error.hidden = false;
+                return;
+            }
+            const filtros = [
+                tipo.selectedOptions[0].text, producto.selectedOptions[0].text,
+                porClasificacion ? `Clasificación: ${clasificacionesMarcadas().join(', ')}` : '',
+                report.period, ...(report.filters || []), searchInput?.value.trim()
+            ].filter(Boolean).join(' | ');
+            const alcance = dialog.querySelector('[data-comb-resumen-limit]')
+                ? 'Movimientos visibles del historial · Límite de 3 000 filas alcanzado.'
+                : 'Movimientos visibles del historial';
+            exportando = true;
+            actualizarBotones();
+            try {
+                const generar = esExcel ? exportResumenExcel : exportResumenPdf;
+                await generar(grupos, secciones, {
+                    filtros, alcance, porClasificacion, consolidadoDuenos,
+                    entreEntradas: ordenVdc.checked ? prepararDetalleEntreEntradas(grupos) : null
+                });
+            } catch (exception) {
+                console.error(exception);
+                error.textContent = `No se pudo generar el ${formato} del resumen.`;
+                error.hidden = false;
+            } finally {
+                exportando = false;
+                actualizarBotones();
+            }
+        };
+        pdf.addEventListener('click', () => exportar('PDF'));
+        excel.addEventListener('click', () => exportar('Excel'));
     };
 
     const exportPdf = async () => {
@@ -545,4 +1507,5 @@
     applyOptionalColumnsVisibility();
     initPriceModals();
     initEmissionEditor();
+    initResumenEmision();
 })();
