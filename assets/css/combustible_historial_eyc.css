@@ -114,32 +114,76 @@
     min-width: 0;
 }
 
-.comb-counts,
-.comb-date-check {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4px;
+.comb-filter-search {
+    grid-column: span 2;
 }
 
-.comb-counts {
-    justify-content: flex-end;
+.comb-date-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px 14px;
+    padding: 10px 18px 14px;
+    border-top: 1px solid #e3ebf5;
+    background: #f8fbff;
+}
+
+.comb-date-filters label {
+    display: grid;
+    gap: 4px;
+    color: #344960;
+    font-size: .8rem;
+    font-weight: 700;
+}
+
+.comb-date-filters select {
+    min-height: 35px;
+    padding: 5px 9px;
+    border: 1px solid #cbdced;
+    border-radius: 7px;
+    background: #fff;
+    color: #142e49;
+    font-size: .85rem;
+    font-weight: 500;
+}
+
+.comb-date-filters .stock-btn {
+    min-height: 35px;
+    padding: 6px 10px;
+    font-size: .8rem;
+}
+
+.comb-date-filters .stock-btn:disabled {
+    opacity: .55;
+    cursor: default;
+}
+
+.comb-diff-count {
+    margin: 0 0 2px auto;
+    padding: 6px 10px;
+    border-radius: 999px;
     font-size: .8rem;
     font-weight: 800;
 }
 
-.comb-counts > span {
-    padding: 6px 10px;
-    border-radius: 999px;
-    white-space: nowrap;
+@media (max-width: 760px) {
+    .comb-date-filters label {
+        width: 100%;
+    }
 }
 
-.comb-counts .stock-pill {
-    background: #eef7ff;
-    color: #176fa9;
+.comb-emision-add,
+.comb-date-check,
+.comb-date-check span {
+    -webkit-user-select: none;
+    user-select: none;
 }
 
 .comb-date-check {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
     margin-top: 4px;
     font-size: .75rem;
     font-weight: 600;
