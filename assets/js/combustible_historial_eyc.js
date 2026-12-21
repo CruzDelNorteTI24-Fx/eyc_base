@@ -571,7 +571,7 @@
                         saldoInicial,
                         nombre: !fecha ? 'Sin emisión' : entrada ? `Entrada #${mov.id}` : 'Sin entrada previa visible',
                         inicio: entrada && fecha ? mov : null,
-                        entradas: vacio(), salidas: vacio(), porClase: new Map(),
+                        entradas: vacio(), salidas: vacio(), porClase: new Map(), movimientos: [],
                         diferencia: 0, sinHora: 0
                     };
                     abiertos.set(clave, periodo);
@@ -585,6 +585,7 @@
                     if (fecha && !horaEmision(mov)) periodo.sinHora++;
                 }
                 const neto = entrada ? mov.cantidad : -mov.cantidad;
+                periodo.movimientos.push(mov);
                 periodo.diferencia += neto;
                 filas.push({ mov, periodo: periodo.nombre, neto });
             }
@@ -1036,6 +1037,104 @@
         writeFile(libro, `${nombreResumenEmision()}.xlsx`, { compression: true });
     };
 
+    const cantidadPeriodo = valor => valor === null ? '—' : formatoCantidad.format(valor / 1000);
+
+    const agregar = (padre, tag, texto, clase = '') => {
+        const nodo = document.createElement(tag);
+        if (clase) nodo.className = clase;
+        nodo.textContent = texto;
+        padre.append(nodo);
+        return nodo;
+    };
+
+    const mostrarTotalesKardex = (destino, cuenta) => {
+        const { referencia, inicial, entradas, salidas, final } = cuenta;
+        const bloque = agregar(destino, 'div', '', 'comb-kardex-cuenta');
+        const producto = agregar(bloque, 'div', referencia.producto);
+        agregar(producto, 'small', referencia.grifo);
+        for (const [titulo, valor, clase] of [
+            ['Saldo inicial', inicial, ''], ['Entradas', entradas, 'es-entrada'],
+            ['Salidas', salidas, 'es-salida'], ['Saldo final', final, 'comb-kardex-final']
+        ]) {
+            const dato = agregar(bloque, 'div', titulo, clase);
+            agregar(dato, 'strong', `${cantidadPeriodo(valor)} ${referencia.unidad}`, valor < 0 ? 'es-salida' : '');
+        }
+    };
+
+    const mostrarMovimiento = (fila, mov, saldo, variasCuentas) => {
+        const entrada = mov.tipo === 'ENTRADA';
+        fila.className = entrada ? 'comb-kardex-entrada' : 'comb-kardex-salida';
+        const fecha = agregar(fila, 'td', fechaResumen(mov.fechaEmision));
+        if (mov.fechaEmision) {
+            const hora = horaEmision(mov);
+            agregar(fecha, 'small', hora || 'Sin hora', hora ? '' : 'es-sin-hora');
+        }
+        const movimiento = agregar(fila, 'td', '', 'comb-kardex-mov');
+        agregar(movimiento, 'strong', `${tipoResumen[mov.tipo]} #${mov.id}`, entrada ? 'es-entrada' : 'es-salida');
+        agregar(movimiento, 'small', mov.nota);
+        const ref = fila.insertCell();
+        if (variasCuentas) agregar(ref, 'small', `${mov.producto} · ${mov.grifo} · ${mov.unidad}`);
+        if (mov.placa && !['-', '—'].includes(mov.placa)) agregar(ref, 'strong', mov.placa + ' · ');
+        if (mov.factura) {
+            agregar(ref, 'strong', mov.factura);
+            agregar(ref, 'small', mov.observacion.replace(patronFactura, '').trim());
+        } else {
+            mov.observacion.split(patronObservacionPdf).forEach((parte, i) => {
+                if (i % 2) agregar(ref, 'strong', parte, patronVdc.test(parte) ? '' : 'es-salida');
+                else ref.append(parte);
+            });
+        }
+        const cantidad = cantidadPeriodo(mov.cantidad);
+        agregar(fila, 'td', entrada ? cantidad : '', 'stock-num es-entrada');
+        agregar(fila, 'td', entrada ? '' : cantidad, 'stock-num es-salida');
+        agregar(fila, 'td', cantidadPeriodo(saldo), saldo < 0 ? 'stock-num es-salida' : 'stock-num');
+        agregar(fila, 'td', formatoSoles.format(mov.monto / 10000), 'stock-num');
+    };
+
+    const mostrarCierre = (destino, cierre, titulo) => {
+        const { referencia, entradas, salidas, porClase, sinHora, saldoInicial, diferencia, saldoFinal } = cierre;
+        const unidad = referencia.unidad;
+        const contenedor = agregar(destino, 'div', '', 'comb-periodo-tabla');
+        const tabla = agregar(contenedor, 'table', '', 'comb-periodo-conceptos');
+        tabla.setAttribute('aria-label', titulo);
+        const cabecera = tabla.createTHead().insertRow();
+        for (const columna of ['Concepto', `Cantidad (${unidad})`, 'Movimientos', 'Importe']) {
+            agregar(cabecera, 'th', columna).scope = 'col';
+        }
+        const conceptos = tabla.createTBody();
+        const concepto = (texto, grupo, clase) => {
+            const fila = conceptos.insertRow();
+            fila.className = clase;
+            agregar(fila, 'td', texto);
+            agregar(fila.insertCell(), 'span', cantidadPeriodo(grupo.cantidad));
+            const esSaldo = grupo.numeroMovimientos === undefined;
+            agregar(fila.insertCell(), 'span', esSaldo ? '' : formatoMovimientos.format(grupo.numeroMovimientos));
+            agregar(fila, 'td', esSaldo ? '' : formatoSoles.format(grupo.monto / 10000));
+        };
+        if (saldoInicial !== null) concepto('Saldo inicial', { cantidad: saldoInicial }, saldoInicial < 0 ? 'es-salida' : '');
+        concepto(entradas.numeroMovimientos > 1 ? '+ Entradas' : '+ Entrada', entradas, 'es-entrada');
+        concepto('− Total de salidas' + (sinHora ? ` (${sinHora} sin hora)` : ''), salidas, 'es-salida');
+        for (const clase of [...porClase.keys()].sort((a, b) => a.localeCompare(b, 'es-PE'))) {
+            concepto(etiquetaSalida(clase), porClase.get(clase), 'es-salida es-desglose');
+        }
+        const pie = agregar(destino, 'div', '', 'comb-periodo-saldos');
+        const saldo = (etiqueta, valor, signo = '') => {
+            const bloque = agregar(pie, 'div', etiqueta);
+            agregar(bloque, 'strong', `${signo}${cantidadPeriodo(valor)} ${unidad}`, valor < 0 ? 'es-salida' : '');
+        };
+        if (saldoInicial !== null) {
+            saldo('Saldo inicial', saldoInicial);
+            agregar(pie, 'span', '+');
+        }
+        saldo('Diferencia del período', diferencia, diferencia > 0 ? '+' : '');
+        if (saldoFinal !== null) {
+            agregar(pie, 'span', '=');
+            saldo('Saldo final', saldoFinal);
+        } else {
+            agregar(pie, 'div', 'Sin emisión · Fuera del saldo acumulado');
+        }
+    };
+
     const initResumenEmision = () => {
         const dialog = document.querySelector('[data-comb-resumen]');
         const open = document.querySelector('[data-comb-resumen-open]');
@@ -1048,10 +1147,10 @@
         const pdf = dialog.querySelector('[data-comb-resumen-pdf]');
         const excel = dialog.querySelector('[data-comb-resumen-excel]');
         const ordenVdc = dialog.querySelector('[data-comb-resumen-orden-vdc]');
-        const notaVdc = dialog.querySelector('[data-comb-resumen-nota-vdc]');
-        notaVdc.textContent = `${notaSaldo} ${notaVdcPdf}`;
+        const totalesSaldos = dialog.querySelector('[data-comb-kardex-totales]');
         const panelSaldos = dialog.querySelector('[data-comb-resumen-saldos]');
         const tablaSaldos = panelSaldos.querySelector('tbody');
+        const columnasSaldos = panelSaldos.querySelectorAll('thead th');
         const status = dialog.querySelector('[data-comb-resumen-status]');
         const error = dialog.querySelector('[data-comb-resumen-error]');
         const paneles = Array.from(dialog.querySelectorAll('[data-comb-resumen-panel]'));
@@ -1070,30 +1169,103 @@
             pdf.disabled = excel.disabled = exportando || !grupos.length;
         };
 
+        const buscarPeriodo = dialog.querySelector('[data-comb-buscar-periodo]');
+        const contador = (panel, texto) => { panel.querySelector('.comb-resumen-cuenta').textContent = texto; };
+        const claveBusqueda = valor => normalize(valor).replace(/[\s-]+/g, '');
+        const periodos = [];
+        const filtrarPeriodos = () => {
+            const busqueda = claveBusqueda(buscarPeriodo.value);
+            let visibles = 0;
+            for (const { filas, indice } of periodos) {
+                const coincide = indice.includes(busqueda);
+                for (const fila of filas) fila.hidden = !coincide;
+                if (coincide) visibles++;
+            }
+            const total = periodos.length;
+            contador(panelSaldos, `${busqueda ? visibles + ' de ' : ''}${total} ${total === 1 ? 'período' : 'períodos'}`);
+            panelSaldos.querySelector('.comb-periodos-vacio').hidden = visibles > 0;
+            panelSaldos.querySelector('.comb-kardex-scroll').scrollTop = 0;
+        };
+        buscarPeriodo.addEventListener('input', filtrarPeriodos);
+
         const renderSaldos = () => {
-            notaVdc.hidden = !ordenVdc.checked;
             entreEntradas = ordenVdc.checked ? prepararDetalleEntreEntradas(grupos) : null;
             tablaSaldos.replaceChildren();
-            panelSaldos.hidden = !entreEntradas?.length;
+            totalesSaldos.replaceChildren();
+            periodos.length = 0;
+            panelSaldos.hidden = !ordenVdc.checked;
             if (panelSaldos.hidden) return;
+
+            // Conservar la secuencia del reporte incluso si se intercalan distintos grifos.
+            const cuentas = new Map();
+            const porMovimiento = new Map();
             for (const { cierre } of entreEntradas) {
                 if (!cierre) continue;
-                const { nombre, inicio, referencia, saldoInicial, entradas, salidas, diferencia, saldoFinal } = cierre;
-                const fila = tablaSaldos.insertRow();
-                const identificador = (texto, detalle) => {
-                    const celda = fila.insertCell();
-                    celda.textContent = texto;
-                    if (detalle) celda.appendChild(document.createElement('small')).textContent = detalle;
-                };
-                identificador(nombre, inicio?.factura);
-                identificador(referencia.producto, referencia.grifo);
-                fila.insertCell().textContent = referencia.unidad;
-                for (const valor of [saldoInicial, entradas.cantidad, salidas.cantidad, diferencia, saldoFinal]) {
-                    const celda = fila.insertCell();
-                    celda.className = valor < 0 ? 'stock-num es-negativo' : 'stock-num';
-                    celda.textContent = valor === null ? '—' : formatoCantidad.format(valor / 1000);
+                const { nombre, referencia, saldoInicial, entradas, salidas, saldoFinal } = cierre;
+                if (saldoInicial !== null) {
+                    const clave = JSON.stringify([referencia.productoId, referencia.unidad, referencia.grifoId || referencia.grifo]);
+                    if (!cuentas.has(clave)) {
+                        cuentas.set(clave, { referencia, inicial: saldoInicial, entradas: 0, salidas: 0 });
+                    }
+                    const cuenta = cuentas.get(clave);
+                    cuenta.entradas += entradas.cantidad;
+                    cuenta.salidas += salidas.cantidad;
+                    cuenta.final = saldoFinal;
                 }
+                const indice = claveBusqueda([nombre, referencia.producto, referencia.grifo,
+                    ...cierre.movimientos.map(m => [m.id, m.emision, m.nota, m.placa, m.observacion].join('|'))
+                ].join('|'));
+                const periodo = { filas: [], indice, saldo: saldoInicial };
+                periodos.push(periodo);
+                for (const mov of cierre.movimientos) porMovimiento.set(mov, periodo);
             }
+            const ordenadas = [...cuentas.values()].sort((a, b) =>
+                a.referencia.producto.localeCompare(b.referencia.producto, 'es-PE')
+                || a.referencia.grifo.localeCompare(b.referencia.grifo, 'es-PE'));
+            for (const cuenta of ordenadas) mostrarTotalesKardex(totalesSaldos, cuenta);
+
+            const filas = document.createDocumentFragment();
+            for (const { mov, neto, cierre } of entreEntradas) {
+                const periodo = porMovimiento.get(mov || cierre.referencia);
+                const fila = agregar(filas, 'tr', '');
+                periodo.filas.push(fila);
+                if (mov) {
+                    if (periodo.saldo !== null) periodo.saldo += neto;
+                    mostrarMovimiento(fila, mov, periodo.saldo, cuentas.size > 1 || periodo.saldo === null);
+                    for (const i of [3, 4, 5]) fila.cells[i].dataset.columna = columnasSaldos[i].textContent;
+                    continue;
+                }
+                const celda = fila.insertCell();
+                celda.colSpan = columnasSaldos.length;
+                const detalle = agregar(celda, 'details', '', 'comb-periodo-detalle');
+                const { inicio, nombre, referencia, saldoFinal } = cierre;
+                const titulo = inicio
+                    ? `Cierre de la entrada #${inicio.id}${inicio.factura ? ' · ' + inicio.factura : ''}`
+                    : nombre;
+                const resumen = agregar(detalle, 'summary', '');
+                const etiqueta = agregar(resumen, 'strong', titulo);
+                if (cuentas.size > 1 || saldoFinal === null) {
+                    agregar(etiqueta, 'small', `${referencia.producto} · ${referencia.grifo}`);
+                }
+                const saldo = saldoFinal === null ? 'Fuera del saldo acumulado' : `Saldo final  ${cantidadPeriodo(saldoFinal)} ${referencia.unidad}`;
+                agregar(resumen, 'span', saldo, saldoFinal < 0 ? 'es-salida' : '');
+                detalle.addEventListener('toggle', () => {
+                    if (!detalle.open) return;
+                    if (detalle.childElementCount === 1) mostrarCierre(detalle, cierre, titulo);
+                    detalle.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                });
+            }
+            tablaSaldos.append(filas);
+            filtrarPeriodos();
+        };
+
+        const prepararPaneles = () => {
+            panelSaldos.open = ordenVdc.checked;
+            for (const panel of paneles) {
+                panel.open = !ordenVdc.checked || panel.dataset.combResumenPanel === (tipo.value === 'SALIDA' ? 'SALIDA' : 'ENTRADA');
+            }
+            panelDuenos.open = false;
+            buscarPeriodo.value = '';
         };
 
         const render = () => {
@@ -1112,6 +1284,7 @@
                 const tbody = panel.querySelector('tbody');
                 tbody.replaceChildren();
                 if (panel.hidden) continue;
+                contador(panel, textoMovimientos(seleccion.filter(mov => mov.tipo === tipoPanel).length));
                 filasResumenMensual(secciones, tipoPanel).forEach(({ texto, clase, grupo }) => {
                     const fila = tbody.insertRow();
                     fila.className = `comb-resumen-fila--${clase}`;
@@ -1136,6 +1309,7 @@
             }
             consolidadoDuenos = panelDuenos.hidden ? [] : filasConsolidadoDuenos(seleccion, porClasificacion);
             if (!panelDuenos.hidden) {
+                contador(panelDuenos, textoMovimientos(seleccion.length));
                 tablaDuenos.replaceChildren();
                 for (const registro of consolidadoDuenos) {
                     const fila = tablaDuenos.insertRow();
@@ -1187,6 +1361,7 @@
             const tiposVisibles = new Set(movimientos.map((mov) => mov.tipo));
             tipo.value = tiposVisibles.size === 1 ? movimientos[0].tipo : 'TODOS';
             producto.value = productos.size === 1 ? movimientos[0].productoId : 'TODOS';
+            prepararPaneles();
             render();
             dialog.showModal();
             tipo.focus();
@@ -1200,10 +1375,20 @@
             event.preventDefault();
             close();
         });
-        tipo.addEventListener('change', render);
+        tipo.addEventListener('change', () => {
+            for (const panel of paneles) {
+                if (panel.dataset.combResumenPanel === tipo.value || (tipo.value === 'TODOS' && panel.hidden)) {
+                    panel.open = true;
+                }
+            }
+            render();
+        });
         producto.addEventListener('change', render);
         opcionesClasificacion.addEventListener('change', render);
-        ordenVdc.addEventListener('change', renderSaldos);
+        ordenVdc.addEventListener('change', () => {
+            prepararPaneles();
+            renderSaldos();
+        });
         const exportar = async (formato) => {
             if (!grupos.length || exportando) return;
             error.hidden = true;
