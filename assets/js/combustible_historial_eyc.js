@@ -215,6 +215,11 @@
     const formatoMovimientos = new Intl.NumberFormat('es-PE');
     const formatoMes = new Intl.DateTimeFormat('es-PE', { month: 'long', year: 'numeric', timeZone: 'UTC' });
     const fechaResumen = (iso) => iso ? iso.split('-').reverse().join('/') : 'Sin emisión';
+    const notaApertura = report.desdeEmision
+        ? `Saldo anterior al ${fechaResumen(report.desdeEmision)} según la fecha de emisión o, si falta, la de registro.`
+        : 'Sin fecha inicial de emisión, cada producto y grifo parte de 0.000.';
+    const notaSaldo = `${notaApertura} Al saldo inicial se suman las entradas y se restan las salidas visibles con fecha de emisión.`;
+    const notaVdcPdf = 'Sin hora, el orden por VDC es aproximado.';
     const textoMovimientos = (cantidad) => `${formatoMovimientos.format(cantidad)} ${cantidad === 1 ? 'movimiento' : 'movimientos'}`;
     const totalesResumen = (grupo, formatoMonto = formatoImporte) => [
         formatoCantidad.format(grupo.cantidad / 1000),
@@ -252,6 +257,7 @@
                 observacion: getCellExportText(cells[13]),
                 numeroMovimientos: 1,
                 // Los enteros conservan los decimales de las columnas MySQL al sumar.
+                saldoAnterior: Math.round(Number(row.dataset.saldoInicial ?? 0) * 1000),
                 cantidad: Math.round(Number(cantidad) * 1000),
                 monto: Math.round(Number(monto) * 10000)
             };
@@ -558,8 +564,8 @@
                 let periodo = abiertos.get(clave);
                 if (!periodo || (entrada && fecha)) {
                     if (periodo) cerrar(periodo, mov);
-                    // Solo se arrastra el cierre anterior de este producto, unidad y grifo dentro de la selección.
-                    const saldoInicial = fecha ? (periodo?.saldoFinal ?? 0) : null;
+                    // Aplicar la apertura una sola vez por producto, unidad y grifo, incluso si el primer movimiento es una salida.
+                    const saldoInicial = fecha ? (periodo?.saldoFinal ?? mov.saldoAnterior) : null;
                     periodo = {
                         referencia: mov,
                         saldoInicial,
@@ -823,12 +829,12 @@
                     }
                 }
                 doc.addPage();
-                titulo(contexto.entreEntradas ? 'Movimientos y diferencias entre entradas'
+                titulo(contexto.entreEntradas ? 'Movimientos y saldos entre entradas'
                     : 'Detalle de movimientos por fecha de emisión', 36);
                 if (contexto.entreEntradas) {
                     doc.setFont('helvetica', 'normal');
                     doc.setFontSize(8);
-                    doc.text('Saldo desde 0.000 por producto, unidad y grifo. Solo se acumulan filas visibles con fecha. Sin hora, el orden por VDC es orientativo.', left, 41);
+                    doc.text(`${notaApertura} Solo se acumulan movimientos visibles con emisión. ${notaVdcPdf}`, left, 41);
                 }
                 // El espacio forma parte de la entrada para que no quede suelto al cambiar de página.
                 const espacioEntrada = 6;
@@ -1018,8 +1024,7 @@
                     ...desglose.map((grupo) => importeExcel(grupo?.monto ?? 0)), importeExcel(salidas.monto)
                 ];
             });
-            agregarHoja('Por período', columnas, periodos, true,
-                'Saldo final = saldo inicial + entradas − salidas. Cada producto, unidad y grifo parte de 0.000. Solo se acumulan movimientos visibles con fecha de emisión.', colores);
+            agregarHoja('Por período', columnas, periodos, true, notaSaldo, colores);
         }
 
         if (porDuenos) {
@@ -1044,6 +1049,7 @@
         const excel = dialog.querySelector('[data-comb-resumen-excel]');
         const ordenVdc = dialog.querySelector('[data-comb-resumen-orden-vdc]');
         const notaVdc = dialog.querySelector('[data-comb-resumen-nota-vdc]');
+        notaVdc.textContent = `${notaSaldo} ${notaVdcPdf}`;
         const panelSaldos = dialog.querySelector('[data-comb-resumen-saldos]');
         const tablaSaldos = panelSaldos.querySelector('tbody');
         const status = dialog.querySelector('[data-comb-resumen-status]');

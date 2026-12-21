@@ -609,8 +609,32 @@ try {
         error_log('No se pudo verificar la hora de emisión en el historial de EYC (' . (int)$e->getCode() . ').');
     }
 
+    // El corte precede a los filtros del detalle y a su límite de filas. La unidad pertenece al producto.
+    $saldoInicialSelect = '0';
+    $saldoInicialJoin = '';
+    if ($desdeEmision !== '') {
+        $saldoInicialSelect = 'COALESCE(apertura.saldo, 0)';
+        $saldoInicialJoin = "LEFT JOIN (
+            SELECT h.clm_alm_mov_idPRODUCTO AS producto_id, COALESCE(h.clm_alm_mov_orgn, 0) AS grifo_id,
+                   SUM(CASE UPPER(TRIM(h.clm_alm_mov_TIPO))
+                       WHEN 'ENTRADA' THEN h.clm_alm_mov_cantidad
+                       WHEN 'SALIDA' THEN -h.clm_alm_mov_cantidad
+                       ELSE 0 END) AS saldo
+            FROM tb_alm_movimientos h
+            INNER JOIN tb_alm_producto ph ON ph.clm_alm_producto_id = h.clm_alm_mov_idPRODUCTO
+            WHERE ph.clm_alm_producto_idCATEGORIA = 11
+              AND COALESCE(h.clm_alm_mov_fecha_emision, DATE(h.clm_alm_mov_fecha_registro)) < ?
+            GROUP BY h.clm_alm_mov_idPRODUCTO, COALESCE(h.clm_alm_mov_orgn, 0)
+        ) apertura ON apertura.producto_id = m.clm_alm_mov_idPRODUCTO
+                  AND apertura.grifo_id = COALESCE(m.clm_alm_mov_orgn, 0)";
+        // El parámetro del JOIN va antes de los del WHERE del historial.
+        $types = 's' . $types;
+        array_unshift($params, $desdeEmision);
+    }
+
     $sql = "SELECT
             m.clm_alm_mov_id AS id_mov,
+            $saldoInicialSelect AS saldo_inicial,
             m.clm_alm_mov_fecha_registro AS fecha,
             m.clm_alm_mov_fecha_emision AS fecha_emision,
             $horaEmisionSelect AS hora_emision,
@@ -637,6 +661,7 @@ try {
         LEFT JOIN view_listespacios_combustibles e ON e.clm_esp_id = m.clm_alm_mov_orgn
         LEFT JOIN tb_placas pl ON CAST(pl.clm_placas_id AS CHAR) = CAST(m.clm_alm_mov_placa AS CHAR)
         LEFT JOIN tb_notas_salida ns ON ns.clm_nota_id = m.clm_alm_mov_idNOTA
+        $saldoInicialJoin
         WHERE " . implode(' AND ', $where) . "
         ORDER BY m.clm_alm_mov_fecha_registro DESC, m.clm_alm_mov_id DESC
         LIMIT 3000";
@@ -746,7 +771,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
             </div>
             <div class="stock-hero-actions comb-hero-actions">
                 <button type="button" class="stock-btn stock-btn--soft" data-comb-resumen-open aria-haspopup="dialog">
-                    <i class="bi bi-calendar2-week" aria-hidden="true"></i> Resumen por emisión
+                    <i class="bi bi-calendar2-week" aria-hidden="true"></i> Saldos por emisión
                 </button>
                 <button type="button" class="stock-btn stock-btn--primary" data-combustible-export-pdf>
                     <i class="bi bi-file-earmark-pdf"></i> Descargar PDF
@@ -959,6 +984,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                                     data-hora-emision="<?= comb_h($horaEmision) ?>"
                                     data-producto-id="<?= (int)$row['id_producto'] ?>"
                                     data-grifo-id="<?= (int)$row['id_grifo'] ?>"
+                                    data-saldo-inicial="<?= comb_h((string)$row['saldo_inicial']) ?>"
                                     data-cantidad="<?= comb_h((string)($row['cantidad'] ?? 0)) ?>"
                                     data-monto="<?= comb_h((string)($row['monto'] ?? 0)) ?>">
                                     <td><span class="stock-code"><?= comb_h($row['id_mov'] ?? '-') ?></span></td>
@@ -1055,7 +1081,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
 <dialog class="comb-emision-dialog comb-resumen-dialog" data-comb-resumen aria-labelledby="combResumenTitle">
     <header class="comb-emision-dialog__head">
         <div>
-            <h2 id="combResumenTitle">Resumen por fecha de emisión</h2>
+            <h2 id="combResumenTitle">Saldos y movimientos por fecha de emisión</h2>
             <p>Entradas y salidas visibles en la tabla del historial</p>
         </div>
         <button type="button" class="comb-emision-close" data-comb-resumen-close aria-label="Cerrar resumen">
@@ -1088,13 +1114,9 @@ require_once __DIR__ . '/../layout/content_eyc.php';
     </div>
     <label class="stock-check mt-2">
         <input type="checkbox" data-comb-resumen-orden-vdc autocomplete="off">
-        <span>PDF y Excel por fecha de emisión, hora y VDC con subtotales entre entradas</span>
+        <span>Mostrar saldos entre entradas por hora y VDC</span>
     </label>
-    <p class="small text-muted mt-1 mb-0" data-comb-resumen-nota-vdc hidden>
-        Saldo final = saldo inicial + entradas − todas las salidas seleccionadas. Cada producto, unidad y grifo empieza en 0.000.
-        Solo se acumulan los movimientos visibles con fecha de emisión.
-        Si falta la hora, la ubicación del movimiento según el VDC es aproximada.
-    </p>
+    <p class="small text-muted mt-1 mb-0" data-comb-resumen-nota-vdc hidden></p>
     <?php if (count($rows) >= 3000): ?>
         <p class="comb-resumen-limit" data-comb-resumen-limit>
             El historial alcanzó el límite de 3 000 filas. Acota las fechas para incluir todos los movimientos del período.
@@ -1382,6 +1404,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
 <script src="<?= eyc_asset('assets/js/formatos/plantillas/eyc_pdf_a4.js') ?>"></script>
 <script>
 window.eyc_COMBUSTIBLE_REPORT = {
+    desdeEmision: <?= json_encode($desdeEmision) ?>,
     title: 'HISTORIAL DE COMBUSTIBLE',
     subtitle: 'Movimientos operativos por grifo',
     docCode: 'COM_RPT_HIST_COMB',
@@ -1409,7 +1432,7 @@ window.eyc_NOTA_PDF_CONFIG = {
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_tanqueada.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_abastecimiento.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/nota_pdf_eyc.js') ?>"></script>
-<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=2') ?>"></script>
+<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3') ?>"></script>
 <script src="<?= eyc_asset('assets/js/sidebar_eyc.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/header_eyc.js') ?>"></script>
 </body>
