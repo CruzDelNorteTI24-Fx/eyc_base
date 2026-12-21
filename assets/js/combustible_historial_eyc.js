@@ -99,6 +99,151 @@
         let sourceButton = null;
         let saving = false;
 
+        // La sugerencia nace del registro. El servidor vuelve a leerlo al guardar.
+        const lote = document.querySelector('[data-comb-horas-lote]');
+        const horasDialog = document.querySelector('[data-comb-horas-dialog]');
+        const estado = document.querySelector('[data-comb-horas-estado]');
+        const otroDia = row => row.dataset.fechaEmision !== row.dataset.registro.slice(0, 10);
+        const horaRegistro = row => row.dataset.registro.slice(11, 16);
+        const puedeCopiar = row => row.dataset.horaId && row.dataset.fechaEmision && !row.dataset.horaEmision
+            && /^[1-9]\d{3}-\d\d-\d\d (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(row.dataset.registro);
+        const pendientes = () => visibleRows().filter(row => !row.hidden && puedeCopiar(row));
+        const botonHora = row => {
+            if (!lote || !puedeCopiar(row)) return;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'comb-emision-add comb-hora-usar';
+            button.dataset.combHoraUsar = '';
+            const icon = document.createElement('i');
+            icon.className = otroDia(row) ? 'bi bi-exclamation-triangle' : 'bi bi-clock';
+            icon.setAttribute('aria-hidden', 'true');
+            button.append(icon, 'Usar ' + horaRegistro(row));
+            const aviso = otroDia(row) ? ' (registro de otro día)' : '';
+            button.title = 'Copiar la hora de registro' + aviso;
+            button.setAttribute('aria-label', 'Usar ' + horaRegistro(row) + ' para el movimiento #' + row.dataset.horaId + aviso);
+            button.classList.toggle('es-otro-dia', otroDia(row));
+            row.querySelector('.comb-emision-cell').append(button);
+        };
+        const contarHoras = () => {
+            if (!lote) return;
+            const cantidad = pendientes().filter(row => !otroDia(row)).length;
+            lote.querySelector('[data-comb-horas-cuenta]').textContent = formatoMovimientos.format(cantidad);
+            lote.disabled = saving || !cantidad;
+            lote.title = cantidad ? 'Completar las horas pendientes del mismo día en las filas visibles'
+                : 'No hay horas pendientes con fecha de emisión y registro del mismo día.';
+        };
+
+        if (lote && horasDialog) {
+            const titulo = horasDialog.querySelector('h2');
+            const descripcion = horasDialog.querySelector('[data-comb-horas-descripcion]');
+            const aviso = horasDialog.querySelector('[data-comb-horas-aviso]');
+            const error = horasDialog.querySelector('[data-comb-horas-error]');
+            const confirmar = horasDialog.querySelector('[data-comb-horas-confirmar]');
+            let seleccion = [];
+
+            const copiar = async (filas, distinto) => {
+                if (saving || !filas.length) return;
+                const movimientos = filas.map(({ dataset }) => ({
+                    id: Number(dataset.horaId), emision: dataset.fechaEmision, registro: dataset.registro
+                }));
+                const payload = new FormData();
+                payload.set('action', 'copiar_horas_registro');
+                payload.set('csrf', form.elements.namedItem('csrf').value);
+                payload.set('movimientos', JSON.stringify(movimientos));
+                if (distinto) payload.set('confirmar_otro_dia', '1');
+                const individual = !horasDialog.open;
+                const cell = filas[0].querySelector('.comb-emision-cell');
+                const controles = individual ? cell.querySelectorAll('button') : horasDialog.querySelectorAll('button');
+                saving = true;
+                lote.disabled = true;
+                controles.forEach(control => { control.disabled = true; });
+                error.textContent = estado.textContent = '';
+                cell.querySelector('[data-comb-hora-error]')?.remove();
+                try {
+                    const response = await fetch(form.getAttribute('action'), {
+                        method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' }, body: payload
+                    });
+                    const data = await response.json();
+                    if (!response.ok || !data?.ok) throw new Error(data?.message || 'No se pudieron copiar las horas.');
+                    const guardadas = filas.filter(row => data.horas?.[row.dataset.horaId] === horaRegistro(row));
+                    if (!guardadas.length || guardadas.length !== Object.keys(data.horas).length) {
+                        throw new Error('Actualiza el historial para revisar las horas guardadas.');
+                    }
+                    for (const row of guardadas) {
+                        const hora = horaRegistro(row);
+                        row.dataset.horaEmision = hora;
+                        row.dataset.search += ' ' + hora;
+                        const emision = row.querySelector('.comb-emision-cell');
+                        emision.dataset.combExportText = fechaResumen(row.dataset.fechaEmision) + ' ' + hora;
+                        emision.textContent = emision.dataset.combExportText;
+                    }
+                    if (!individual) horasDialog.close();
+                    applySearch();
+                    const omitidas = filas.length - guardadas.length;
+                    const resumen = guardadas.length === 1 ? 'Se copió 1 hora de registro.' : `Se copiaron ${guardadas.length} horas de registro.`;
+                    const cambios = omitidas === 1 ? 'Se omitió 1 por cambios.' : `Se omitieron ${omitidas} por cambios.`;
+                    estado.textContent = resumen + (omitidas ? ' ' + cambios + ' Actualiza el historial.' : '');
+                    if (individual || distinto) {
+                        cell.tabIndex = -1;
+                        cell.focus({ preventScroll: true });
+                    }
+                    toast(estado.textContent, omitidas ? 'info' : 'success');
+                } catch (err) {
+                    const destino = individual ? agregar(cell, 'p', '', 'comb-emision-message') : error;
+                    if (individual) destino.dataset.combHoraError = '';
+                    destino.textContent = err instanceof SyntaxError || err instanceof TypeError
+                        ? 'No se pudo confirmar el guardado. Actualiza el historial antes de reintentar.'
+                        : err.message;
+                } finally {
+                    saving = false;
+                    controles.forEach(control => { control.disabled = false; });
+                    contarHoras();
+                }
+            };
+            const revisar = (filas, excluidas = 0) => {
+                seleccion = filas;
+                const row = filas[0];
+                const distinto = otroDia(row);
+                error.textContent = '';
+                titulo.textContent = distinto ? 'El registro es de otro día' : 'Copiar horas de registro';
+                descripcion.textContent = distinto
+                    ? `Movimiento #${row.dataset.horaId}. Se registró el ${fechaResumen(row.dataset.registro.slice(0, 10))} a las ${horaRegistro(row)}.`
+                    : `Se completará la hora de emisión de ${filas.length} ${filas.length === 1 ? 'movimiento visible' : 'movimientos visibles'}. Cada uno usará su propia hora de registro. Se conservan las fechas y las horas ya guardadas.`;
+                aviso.hidden = !distinto && !excluidas;
+                aviso.textContent = distinto
+                    ? `La emisión quedará el ${fechaResumen(row.dataset.fechaEmision)} a las ${horaRegistro(row)}. Confirma que esa hora corresponde a la emisión.`
+                    : excluidas === 1
+                        ? 'Se excluye 1 movimiento registrado en otro día. Puedes revisarlo individualmente.'
+                        : `Se excluyen ${excluidas} movimientos registrados en otro día. Puedes revisarlos individualmente.`;
+                confirmar.textContent = distinto ? 'Usar ' + horaRegistro(row) : 'Copiar ' + filas.length + (filas.length === 1 ? ' hora' : ' horas');
+                horasDialog.showModal();
+            };
+            rows.forEach(botonHora);
+            contarHoras();
+            searchInput?.addEventListener('input', contarHoras);
+            table.addEventListener('click', event => {
+                const button = event.target.closest('[data-comb-hora-usar]');
+                if (!button || saving) return;
+                const row = button.closest('[data-combustible-row]');
+                if (otroDia(row)) revisar([row]);
+                else copiar([row], false);
+            });
+            lote.addEventListener('click', () => {
+                if (saving) return;
+                const visibles = pendientes();
+                const filas = visibles.filter(row => !otroDia(row));
+                if (filas.length) revisar(filas, visibles.length - filas.length);
+            });
+            horasDialog.querySelectorAll('[data-comb-horas-cancel]').forEach(button => {
+                button.addEventListener('click', () => { if (!saving) horasDialog.close(); });
+            });
+            horasDialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
+            horasDialog.querySelector('form').addEventListener('submit', event => {
+                event.preventDefault();
+                if (seleccion.length) copiar(seleccion, otroDia(seleccion[0]));
+            });
+        }
+
         document.querySelectorAll('[data-comb-emision-add]').forEach((button) => {
             button.addEventListener('click', () => {
                 if (saving || dialog.open) return;
@@ -154,6 +299,7 @@
                 cell.textContent = data.fecha_display;
                 cell.dataset.combExportText = data.fecha_display;
                 row.dataset.fechaEmision = data.fecha_emision;
+                botonHora(row);
                 row.dataset.search = (row.dataset.search || '') + ' ' + data.fecha_emision + ' ' + data.fecha_display;
                 applySearch();
                 if (fromDialog) dialog.close();
@@ -166,6 +312,7 @@
                     : (error.message || 'No se pudo guardar la fecha de emisión.');
             } finally {
                 saving = false;
+                contarHoras();
                 busyTarget.removeAttribute('aria-busy');
                 controls.forEach((control) => { control.disabled = false; });
             }
@@ -243,7 +390,7 @@
                 id: Number(cells[0].textContent),
                 tipo,
                 fechaEmision,
-                emision: [getCellExportText(cells[12]), row.dataset.horaEmision].filter(Boolean).join(' '),
+                emision: getCellExportText(cells[12]),
                 productoId,
                 producto: clean(cells[5].textContent),
                 clasificacion: categoria,

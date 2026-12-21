@@ -80,6 +80,102 @@ function comb_valid_date($value, string $fallback): string
     return ($date && $date->format('Y-m-d') === (string)$value) ? (string)$value : $fallback;
 }
 
+function comb_has_emission_time(mysqli $conn): bool
+{
+    try {
+        $column = $conn->query("SHOW COLUMNS FROM tb_alm_movimientos WHERE Field = 'clm_alm_mov_hora_emision'");
+        if ($column instanceof mysqli_result) {
+            $exists = $column->num_rows > 0;
+            $column->free();
+            return $exists;
+        }
+    } catch (mysqli_sql_exception $e) {
+        error_log('No se pudo verificar la hora de emisión en el historial de EYC (' . (int)$e->getCode() . ').');
+    }
+    return false;
+}
+
+function comb_hour_targets($json, bool $differentDay): array
+{
+    // Una cadena JSON evita truncar el lote por max_input_vars de PHP.
+    $rows = is_string($json) ? json_decode($json, true, 4) : null;
+    if (!is_array($rows) || !$rows || count($rows) > 3000 || ($differentDay && count($rows) !== 1)) {
+        return [];
+    }
+    $targets = [];
+    foreach ($rows as $row) {
+        $id = $row['id'] ?? null;
+        $date = comb_valid_date($row['emision'] ?? '', '');
+        $registered = $row['registro'] ?? '';
+        if (!is_int($id) || $id < 1 || isset($targets[$id]) || $date < '1000-01-01'
+            || !is_string($registered) || !preg_match('/^\d{4}-\d\d-\d\d (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/D', $registered)
+            || (($date !== substr($registered, 0, 10)) !== $differentDay)) {
+            return [];
+        }
+        $targets[$id] = ['emision' => $date, 'registro' => $registered];
+    }
+    return $targets;
+}
+
+function comb_copy_registration_times(mysqli $conn, array $targets, bool $differentDay): array
+{
+    // Bloquear y volver a comprobar las filas de la vista previa antes de copiarlas.
+    $eligible = "p.clm_alm_producto_idCATEGORIA = 11
+                 AND m.clm_alm_mov_hora_emision IS NULL
+                 AND m.clm_alm_mov_fecha_emision IS NOT NULL
+                 AND m.clm_alm_mov_fecha_registro IS NOT NULL";
+    if (!$differentDay) {
+        $eligible .= ' AND m.clm_alm_mov_fecha_emision = DATE(m.clm_alm_mov_fecha_registro)';
+    }
+    $join = 'tb_alm_movimientos m INNER JOIN tb_alm_producto p ON p.clm_alm_producto_id = m.clm_alm_mov_idPRODUCTO';
+    $ids = array_keys($targets);
+    $marks = implode(',', array_fill(0, count($ids), '?'));
+    if (!$conn->begin_transaction()) {
+        throw new RuntimeException('No se pudo iniciar el guardado.');
+    }
+    try {
+        $rows = comb_fetch_all($conn,
+            "SELECT m.clm_alm_mov_id AS id, m.clm_alm_mov_fecha_emision AS emision,
+                    m.clm_alm_mov_fecha_registro AS registro
+             FROM $join WHERE m.clm_alm_mov_id IN ($marks) AND $eligible FOR UPDATE",
+            str_repeat('i', count($ids)), $ids);
+        $saved = [];
+        foreach ($rows as $row) {
+            $id = (int)$row['id'];
+            if ($row['emision'] === $targets[$id]['emision'] && $row['registro'] === $targets[$id]['registro']) {
+                $saved[$id] = substr($row['registro'], 11, 5);
+            }
+        }
+        if ($saved) {
+            $ids = array_keys($saved);
+            $marks = implode(',', array_fill(0, count($ids), '?'));
+            $stmt = $conn->prepare(
+                "UPDATE $join
+                 SET m.clm_alm_mov_hora_emision = TIME(m.clm_alm_mov_fecha_registro)
+                 WHERE m.clm_alm_mov_id IN ($marks) AND $eligible"
+            );
+            if (!$stmt) {
+                throw new RuntimeException('No se pudo preparar la copia.');
+            }
+            try {
+                comb_bind_params($stmt, str_repeat('i', count($ids)), $ids);
+                if (!$stmt->execute() || $stmt->affected_rows !== count($ids)) {
+                    throw new RuntimeException('No se pudo confirmar el lote de horas.');
+                }
+            } finally {
+                $stmt->close();
+            }
+        }
+        if (!$conn->commit()) {
+            throw new RuntimeException('No se pudo confirmar el guardado.');
+        }
+        return $saved;
+    } catch (Throwable $e) {
+        $conn->rollback();
+        throw $e;
+    }
+}
+
 function comb_suggested_emission_date(string $observation): string
 {
     $pattern = '~(?<![\p{L}\p{N}/])(?|
@@ -309,9 +405,10 @@ if (!comb_can_modulo(9)) {
 $canAddEmision = ($_SESSION['web_rol'] ?? '') === 'Admin';
 if ($isPost) {
     if (!$canAddEmision) {
-        comb_hist_json(['ok' => false, 'message' => 'Solo un administrador puede agregar la fecha de emisión.'], 403);
+        comb_hist_json(['ok' => false, 'message' => 'Solo un administrador puede completar la fecha o la hora de emisión.'], 403);
     }
-    if (($_POST['action'] ?? '') !== 'guardar_fecha_emision') {
+    $accionPost = $_POST['action'] ?? '';
+    if (!in_array($accionPost, ['guardar_fecha_emision', 'copiar_horas_registro'], true)) {
         comb_hist_json(['ok' => false, 'message' => 'Operación no válida.'], 400);
     }
     $csrfExpected = $_SESSION['comb_hist_emision_csrf'] ?? '';
@@ -320,10 +417,18 @@ if ($isPost) {
         || !hash_equals($csrfExpected, $csrfReceived)) {
         comb_hist_json(['ok' => false, 'message' => 'La validación de seguridad venció. Actualiza la página.'], 403);
     }
-    $emisionId = filter_var($_POST['id_mov'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-    $emisionFecha = comb_valid_date($_POST['fecha_emision'] ?? '', '');
-    if ($emisionId === false || $emisionFecha === '' || $emisionFecha < '1000-01-01') {
-        comb_hist_json(['ok' => false, 'message' => 'Selecciona un movimiento y una fecha de emisión válidos.'], 422);
+    if ($accionPost === 'copiar_horas_registro') {
+        $otroDia = ($_POST['confirmar_otro_dia'] ?? '') === '1';
+        $objetivos = comb_hour_targets($_POST['movimientos'] ?? null, $otroDia);
+        if (!$objetivos) {
+            comb_hist_json(['ok' => false, 'message' => 'Revisa los movimientos y las fechas antes de copiar la hora.'], 422);
+        }
+    } else {
+        $emisionId = filter_var($_POST['id_mov'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $emisionFecha = comb_valid_date($_POST['fecha_emision'] ?? '', '');
+        if ($emisionId === false || $emisionFecha === '' || $emisionFecha < '1000-01-01') {
+            comb_hist_json(['ok' => false, 'message' => 'Selecciona un movimiento y una fecha de emisión válidos.'], 422);
+        }
     }
 } elseif ($canAddEmision && empty($_SESSION['comb_hist_emision_csrf'])) {
     $_SESSION['comb_hist_emision_csrf'] = bin2hex(random_bytes(32));
@@ -334,13 +439,35 @@ require_once __DIR__ . '/../.c0nn3ct/db_secure.php';
 
 if (!isset($conn) || !($conn instanceof mysqli) || $conn->connect_error) {
     if ($isPost) {
-        comb_hist_json(['ok' => false, 'message' => 'No se pudo conectar para guardar la fecha.'], 503);
+        comb_hist_json(['ok' => false, 'message' => 'No se pudo conectar para guardar la emisión.'], 503);
     }
     die('No se pudo conectar a la base de datos.');
 }
 
 $conn->set_charset('utf8mb4');
 $conn->query("SET collation_connection = 'utf8mb4_unicode_ci'");
+
+if ($isPost && $accionPost === 'copiar_horas_registro') {
+    try {
+        if (!comb_has_emission_time($conn)) {
+            $status = 409;
+            $response = ['ok' => false, 'message' => 'La columna de hora de emisión no está disponible en EYC.'];
+        } else {
+            $horas = comb_copy_registration_times($conn, $objetivos, $otroDia);
+            $status = $horas ? 200 : 409;
+            $response = $horas
+                ? ['ok' => true, 'horas' => $horas]
+                : ['ok' => false, 'message' => 'Los movimientos ya cambiaron o tienen hora. Actualiza el historial.'];
+        }
+    } catch (Throwable $e) {
+        error_log('Error al copiar horas de registro en EYC (' . (int)$e->getCode() . ').');
+        $status = 500;
+        $response = ['ok' => false, 'message' => 'No se pudieron copiar las horas. Actualiza el historial antes de reintentar.'];
+    } finally {
+        $conn->close();
+    }
+    comb_hist_json($response, $status);
+}
 
 if ($isPost) {
     try {
@@ -377,6 +504,7 @@ if ($isPost) {
     }
 }
 
+$horaEmisionDisponible = false;
 $today = date('Y-m-d');
 $defaultDesde = date('Y-01-01');
 $desde = ($_GET['desde'] ?? null) === '' ? '' : comb_valid_date($_GET['desde'] ?? $defaultDesde, $defaultDesde);
@@ -595,19 +723,8 @@ try {
         array_push($params, $like, $like, $like, $like, $like, $like, $like, $like);
     }
 
-    // El resumen también funciona en instalaciones de EYC que solo guardan la fecha.
-    $horaEmisionSelect = 'NULL';
-    try {
-        $columnaHora = $conn->query("SHOW COLUMNS FROM tb_alm_movimientos WHERE Field = 'clm_alm_mov_hora_emision'");
-        if ($columnaHora instanceof mysqli_result) {
-            if ($columnaHora->num_rows > 0) {
-                $horaEmisionSelect = 'm.clm_alm_mov_hora_emision';
-            }
-            $columnaHora->free();
-        }
-    } catch (mysqli_sql_exception $e) {
-        error_log('No se pudo verificar la hora de emisión en el historial de EYC (' . (int)$e->getCode() . ').');
-    }
+    $horaEmisionDisponible = comb_has_emission_time($conn);
+    $horaEmisionSelect = $horaEmisionDisponible ? 'm.clm_alm_mov_hora_emision' : 'NULL';
 
     // El corte precede a los filtros del detalle y a su límite de filas. La unidad pertenece al producto.
     $saldoInicialSelect = '0';
@@ -751,7 +868,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/footer_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/content_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/inventario_stock_eyc.css') ?>">
-    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3') ?>">
+    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3&horas-registro=1') ?>">
 </head>
 <body>
 <?php eyc_render_sidebar(); ?>
@@ -922,11 +1039,20 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                             <input type="checkbox" data-comb-show-classification autocomplete="off">
                             <span>Mostrar clasificación</span>
                         </label>
+                        <?php if ($canAddEmision && $horaEmisionDisponible): ?>
+                            <button type="button" class="comb-horas-lote" data-comb-horas-lote disabled>
+                                <i class="bi bi-clock-history" aria-hidden="true"></i>
+                                Copiar horas de registro <span data-comb-horas-cuenta>0</span>
+                            </button>
+                        <?php endif; ?>
                     </div>
                 </div>
                 <span class="stock-pill" data-combustible-visible-pill><?= number_format($kpis['movimientos']) ?> registros</span>
             </header>
 
+            <?php if ($canAddEmision): ?>
+                <p class="comb-horas-estado" data-comb-horas-estado role="status"><?= $horaEmisionDisponible ? '' : 'Para copiar horas, habilita la columna de hora de emisión en EYC.' ?></p>
+            <?php endif; ?>
             <div class="stock-table-wrap">
                 <table class="stock-table comb-table" data-combustible-table>
                     <thead>
@@ -975,6 +1101,9 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                                 $horaEmision = (string)($row['hora_emision'] ?? '');
                                 $horaEmision = $fechaEmisionIso !== '' && preg_match('/^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$/D', $horaEmision)
                                     ? substr($horaEmision, 0, 5) : '';
+                                if ($horaEmision !== '') {
+                                    $fechaEmisionDisplay .= ' ' . $horaEmision;
+                                }
                                 $clasificacion = comb_observacion_clasificacion($row['observacion'] ?? '');
                             ?>
                                 <tr data-combustible-row
@@ -982,6 +1111,9 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                                     data-tipo="<?= comb_h($tipoRow) ?>"
                                     data-fecha-emision="<?= comb_h($fechaEmisionIso) ?>"
                                     data-hora-emision="<?= comb_h($horaEmision) ?>"
+                                    <?php if ($canAddEmision && $horaEmisionDisponible && $row['hora_emision'] === null && !empty($row['fecha'])): ?>
+                                        data-hora-id="<?= (int)$row['id_mov'] ?>" data-registro="<?= comb_h($row['fecha']) ?>"
+                                    <?php endif; ?>
                                     data-producto-id="<?= (int)$row['id_producto'] ?>"
                                     data-grifo-id="<?= (int)$row['id_grifo'] ?>"
                                     data-saldo-inicial="<?= comb_h((string)$row['saldo_inicial']) ?>"
@@ -1049,6 +1181,26 @@ require_once __DIR__ . '/../layout/content_eyc.php';
     <?php eyc_render_content_separator('bottom'); ?>
 </div>
 
+
+<?php if ($canAddEmision && $horaEmisionDisponible): ?>
+<dialog class="comb-emision-dialog comb-horas-dialog" data-comb-horas-dialog aria-labelledby="combHorasTitle">
+    <form method="dialog">
+        <header class="comb-emision-dialog__head">
+            <h2 id="combHorasTitle">Copiar horas de registro</h2>
+            <button type="button" class="comb-emision-close" data-comb-horas-cancel aria-label="Cerrar">
+                <i class="bi bi-x-lg" aria-hidden="true"></i>
+            </button>
+        </header>
+        <p data-comb-horas-descripcion></p>
+        <p class="comb-horas-aviso" data-comb-horas-aviso hidden></p>
+        <p class="comb-emision-message" data-comb-horas-error role="alert"></p>
+        <div class="comb-emision-dialog__actions">
+            <button type="button" class="stock-btn stock-btn--soft" data-comb-horas-cancel autofocus>Cancelar</button>
+            <button type="submit" class="stock-btn stock-btn--primary" data-comb-horas-confirmar>Copiar horas</button>
+        </div>
+    </form>
+</dialog>
+<?php endif; ?>
 
 <?php if ($canAddEmision): ?>
 <dialog class="comb-emision-dialog" data-comb-emision-dialog aria-labelledby="combEmisionTitle">
@@ -1451,7 +1603,7 @@ window.eyc_NOTA_PDF_CONFIG = {
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_tanqueada.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_abastecimiento.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/nota_pdf_eyc.js') ?>"></script>
-<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4') ?>"></script>
+<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=1') ?>"></script>
 <script src="<?= eyc_asset('assets/js/sidebar_eyc.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/header_eyc.js') ?>"></script>
 </body>
