@@ -726,7 +726,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/footer_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/content_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/inventario_stock_eyc.css') ?>">
-    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=1') ?>">
+    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=2') ?>">
 </head>
 <body>
 <?php eyc_render_sidebar(); ?>
@@ -1091,7 +1091,8 @@ require_once __DIR__ . '/../layout/content_eyc.php';
         <span>PDF y Excel por fecha de emisión, hora y VDC con subtotales entre entradas</span>
     </label>
     <p class="small text-muted mt-1 mb-0" data-comb-resumen-nota-vdc hidden>
-        Diferencia del período = entradas − todas las salidas seleccionadas. Consulta la factura y el desglose en la hoja Por período de Excel.
+        Saldo final = saldo inicial + entradas − todas las salidas seleccionadas. Cada producto, unidad y grifo empieza en 0.000.
+        Solo se acumulan los movimientos visibles con fecha de emisión.
         Si falta la hora, la ubicación del movimiento según el VDC es aproximada.
     </p>
     <?php if (count($rows) >= 3000): ?>
@@ -1102,6 +1103,26 @@ require_once __DIR__ . '/../layout/content_eyc.php';
     <p class="comb-resumen-status" data-comb-resumen-status role="status"></p>
     <p class="comb-resumen-status" data-comb-resumen-error role="alert" hidden></p>
     <div class="comb-resumen-grid">
+        <section class="comb-resumen-saldos" data-comb-resumen-saldos aria-labelledby="combResumenSaldos" hidden>
+            <h3 id="combResumenSaldos">Saldos por período</h3>
+            <div class="stock-table-wrap comb-resumen-wrap">
+                <table class="stock-table" aria-labelledby="combResumenSaldos">
+                    <thead>
+                        <tr>
+                            <th scope="col">Período y factura</th>
+                            <th scope="col">Producto y grifo</th>
+                            <th scope="col">Und.</th>
+                            <th scope="col" class="stock-num">Saldo inicial</th>
+                            <th scope="col" class="stock-num">Entradas</th>
+                            <th scope="col" class="stock-num">Salidas</th>
+                            <th scope="col" class="stock-num">Diferencia</th>
+                            <th scope="col" class="stock-num">Saldo final</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </section>
         <?php foreach (['ENTRADA' => 'Entradas', 'SALIDA' => 'Salidas'] as $tipoResumen => $tituloResumen): ?>
             <section data-comb-resumen-panel="<?= $tipoResumen ?>" aria-labelledby="combResumen<?= $tipoResumen ?>">
                 <h3 id="combResumen<?= $tipoResumen ?>"><?= $tituloResumen ?></h3>
@@ -1388,7 +1409,7 @@ window.eyc_NOTA_PDF_CONFIG = {
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_tanqueada.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_abastecimiento.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/nota_pdf_eyc.js') ?>"></script>
-<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=1') ?>"></script>
+<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=2') ?>"></script>
 <script src="<?= eyc_asset('assets/js/sidebar_eyc.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/header_eyc.js') ?>"></script>
 </body>

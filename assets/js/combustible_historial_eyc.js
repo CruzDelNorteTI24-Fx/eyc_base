@@ -541,7 +541,10 @@
         const filas = [];
         const vacio = () => ({ numeroMovimientos: 0, cantidad: 0, monto: 0 });
         const abiertos = new Map();
-        const cerrar = (periodo, siguiente = null) => filas.push({ cierre: periodo, siguiente });
+        const cerrar = (periodo, siguiente = null) => {
+            periodo.saldoFinal = periodo.saldoInicial === null ? null : periodo.saldoInicial + periodo.diferencia;
+            filas.push({ cierre: periodo, siguiente });
+        };
         const cerrarPendientes = () => {
             for (const periodo of abiertos.values()) cerrar(periodo);
             abiertos.clear();
@@ -555,8 +558,11 @@
                 let periodo = abiertos.get(clave);
                 if (!periodo || (entrada && fecha)) {
                     if (periodo) cerrar(periodo, mov);
+                    // Solo se arrastra el cierre anterior de este producto, unidad y grifo dentro de la selección.
+                    const saldoInicial = fecha ? (periodo?.saldoFinal ?? 0) : null;
                     periodo = {
                         referencia: mov,
+                        saldoInicial,
                         nombre: !fecha ? 'Sin emisión' : entrada ? `Entrada #${mov.id}` : 'Sin entrada previa visible',
                         inicio: entrada && fecha ? mov : null,
                         entradas: vacio(), salidas: vacio(), porClase: new Map(),
@@ -607,18 +613,21 @@
         const producto = doc.splitTextToSize(`${referencia.producto}   ·   ${referencia.grifo}`, ancho * .44 - 6);
         const altoTitulo = 4 + Math.max(titulo.length, producto.length) * 3.4;
         const clases = [...porClase.keys()].sort((a, b) => a.localeCompare(b, 'es-PE'));
-        const filas = 1 + clases.length + (clases.length === 1 ? 0 : 1);
-        const altoFila = 6.5;
+        const filasSaldo = periodo.saldoInicial === null ? 0 : 1;
+        // Entrada y total de salidas preceden al desglose, incluso con una sola clasificación.
+        const filas = filasSaldo + 2 + clases.length;
+        const altoFila = 5.6;
         const altoCabecera = 6;
+        const altoCierre = periodo.saldoInicial === null ? 9 : 14;
         return [{
-            content: '', colSpan: 11, periodo, titulo, producto, altoTitulo, clases, altoCabecera, altoFila,
-            styles: { minCellHeight: altoTitulo + altoCabecera + filas * altoFila + 9, cellPadding: 0 }
+            content: '', colSpan: 11, periodo, titulo, producto, altoTitulo, clases, altoCabecera, altoFila, altoCierre,
+            styles: { minCellHeight: altoTitulo + altoCabecera + filas * altoFila + altoCierre, cellPadding: 0 }
         }];
     };
 
     const dibujarPeriodoPdf = (doc, cell) => {
-        const { periodo, titulo, producto, altoTitulo, clases, altoCabecera, altoFila } = cell.raw;
-        const { entradas, salidas, porClase, diferencia, referencia, sinHora } = periodo;
+        const { periodo, titulo, producto, altoTitulo, clases, altoCabecera, altoFila, altoCierre } = cell.raw;
+        const { entradas, salidas, porClase, diferencia, saldoInicial, saldoFinal, referencia, sinHora } = periodo;
         const { x, y, width: ancho } = cell;
         const cuerpo = y + altoTitulo;
         const fin = x + ancho;
@@ -632,9 +641,20 @@
             doc.text(valor, px, py, { align, baseline: 'middle' });
         };
         const cantidad = (valor) => formatoCantidad.format(valor / 1000);
-        const colMov = x + ancho * .52;
-        const colCantidad = x + ancho * .77;
+        const colCantidad = x + ancho / 2;
+        const colMov = x + ancho * .73;
         const colImporte = fin - 4;
+        // Centramos cada columna por su cifra más ancha y alineamos las filas por la derecha.
+        const tamanoNumero = 8.5;
+        const tamanoMov = 8;
+        const cantidades = [entradas.cantidad, salidas.cantidad, ...clases.map(clase => porClase.get(clase).cantidad)];
+        if (saldoInicial !== null) cantidades.push(saldoInicial);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(tamanoNumero);
+        const finCantidad = colCantidad + Math.max(...cantidades.map(valor => doc.getTextWidth(cantidad(valor)))) / 2;
+        doc.setFontSize(tamanoMov);
+        const maxMov = Math.max(entradas.numeroMovimientos, salidas.numeroMovimientos);
+        const finMov = colMov + doc.getTextWidth(formatoMovimientos.format(maxMov)) / 2;
 
         doc.setFillColor(224, 235, 245);
         doc.rect(x, y, ancho, altoTitulo, 'F');
@@ -645,39 +665,61 @@
         doc.rect(x, cuerpo, ancho, altoCabecera, 'F');
         const cabecera = cuerpo + altoCabecera / 2;
         texto('Concepto', x + 10, cabecera, 7.5, tenue, 'left', true);
+        texto(`Cantidad (${referencia.unidad})`, colCantidad, cabecera, 7.5, tenue, 'center', true);
         texto('Movimientos', colMov, cabecera, 7.5, tenue, 'center', true);
-        texto(`Cantidad (${referencia.unidad})`, colCantidad, cabecera, 7.5, tenue, 'right', true);
         texto('Importe', colImporte, cabecera, 7.5, tenue, 'right', true);
 
         let py = cuerpo + altoCabecera;
-        const fila = (signo, etiqueta, grupo, color) => {
-            const totalSalidas = grupo === salidas || (clases.length === 1 && grupo !== entradas);
-            const sinHoraTexto = totalSalidas && sinHora ? `  (${sinHora} sin hora)` : '';
-            doc.setFillColor(...(!signo ? [237, 242, 247] : [250, 252, 254]));
-            doc.rect(x, py, ancho, altoFila, 'F');
+        doc.setFillColor(250, 252, 254);
+        doc.rect(x, py, ancho, cell.height - altoTitulo - altoCabecera - altoCierre, 'F');
+        const fila = (signo, etiqueta, grupo, color, desglose = false) => {
+            const esTotal = grupo === salidas;
+            const tamano = desglose ? 8 : 8.5;
             const medio = py + altoFila / 2;
-            texto(signo, x + 5, medio, 11, color, 'center', true);
-            texto(etiqueta, x + 10, medio, 8.5, color, 'left', true);
-            texto(formatoMovimientos.format(grupo.numeroMovimientos) + sinHoraTexto, colMov, medio, 8, tenue, 'center');
-            texto(cantidad(grupo.cantidad), colCantidad, medio, 8.5, tinta, 'right', true);
-            texto(formatoSoles.format(grupo.monto / 10000), colImporte, medio, 8.5, tinta, 'right');
+            if (signo) texto(signo, x + 5, medio, 11, color, 'center', true);
+            texto(etiqueta, x + (desglose ? 18 : 10), medio, tamano, color, 'left', !desglose);
+            if (esTotal && sinHora) {
+                texto(`(${sinHora} sin hora)`, x + 12 + doc.getTextWidth(etiqueta), medio, 7.5, tenue);
+            }
+            texto(cantidad(grupo.cantidad), finCantidad, medio, tamanoNumero, color, 'right', !desglose);
+            if (grupo.numeroMovimientos !== undefined) {
+                texto(formatoMovimientos.format(grupo.numeroMovimientos), finMov, medio, tamanoMov, color, 'right', esTotal);
+                texto(formatoSoles.format(grupo.monto / 10000), colImporte, medio, tamanoNumero, color, 'right', esTotal);
+            }
             py += altoFila;
         };
-        fila('+', entradas.numeroMovimientos > 1 ? 'Entradas' : 'Entrada', entradas, verdePdf);
-        for (const clase of clases) {
-            const color = clase === 'NO HAY SIGUIENTE CORRELATIVO' ? [146, 64, 14] : coloresEtiquetasPdf.get(clase) || tinta;
-            fila('–', etiquetaSalida(clase), porClase.get(clase), color);
+        // El saldo ya viene del cierre anterior y no representa un movimiento ni un importe.
+        if (saldoInicial !== null) {
+            fila('', 'Saldo inicial', { cantidad: saldoInicial }, saldoInicial < 0 ? rojoPdf : tinta);
         }
-        // Con una sola clasificación, su fila ya contiene el total.
-        if (clases.length !== 1) fila('', 'Total de salidas', salidas, tinta);
+        fila('+', entradas.numeroMovimientos > 1 ? 'Entradas' : 'Entrada', entradas, verdePdf);
+        fila('–', 'Total de salidas', salidas, rojoPdf);
+        for (const clase of clases) {
+            fila('', etiquetaSalida(clase), porClase.get(clase), rojoPdf, true);
+        }
 
-        doc.setFillColor(...(diferencia < 0 ? [255, 240, 237] : [228, 245, 237]));
-        doc.rect(x, py, ancho, 9, 'F');
         const neto = (diferencia > 0 ? '+' : '') + cantidad(diferencia);
-        texto('=', x + 5, py + 4.5, 11, colorNeto, 'center', true);
-        texto('Diferencia del período', x + 10, py + 4.5, 9, colorNeto, 'left', true);
-        texto(`${cantidad(entradas.cantidad)} – ${cantidad(salidas.cantidad)}`, colMov, py + 4.5, 8.5, tinta, 'center');
-        texto(`${neto} ${referencia.unidad}`, colImporte, py + 4.5, 11, colorNeto, 'right', true);
+        doc.setFillColor(239, 244, 249);
+        doc.rect(x, py, ancho, altoCierre, 'F');
+        if (saldoInicial === null) {
+            texto('Diferencia del período', x + 10, py + 4.5, 9, tinta, 'left', true);
+            texto('Sin emisión · Fuera del saldo acumulado', colCantidad, py + 4.5, 8.5, tenue, 'center');
+            texto(`${neto} ${referencia.unidad}`, colImporte, py + 4.5, 11, colorNeto, 'right', true);
+            return;
+        }
+        const tercio = ancho / 3;
+        doc.setFillColor(...(saldoFinal < 0 ? [255, 240, 237] : [228, 245, 237]));
+        doc.rect(x + 2 * tercio, py, tercio, altoCierre, 'F');
+        const saldo = (indice, rotulo, valor, color) => {
+            const centro = x + (indice + .5) * tercio;
+            texto(rotulo, centro, py + 3.5, 8, tenue, 'center', true);
+            texto(`${valor} ${referencia.unidad}`, centro, py + 9.5, 11, color, 'center', true);
+        };
+        saldo(0, 'Saldo inicial', cantidad(saldoInicial), saldoInicial < 0 ? rojoPdf : tinta);
+        texto('+', x + tercio, py + 3.5, 10, tenue, 'center', true);
+        saldo(1, 'Diferencia del período', neto, colorNeto);
+        texto('=', x + 2 * tercio, py + 3.5, 10, tenue, 'center', true);
+        saldo(2, 'Saldo final', cantidad(saldoFinal), saldoFinal < 0 ? rojoPdf : verdePdf);
     };
 
     const exportResumenPdf = async (grupos, secciones, contexto) => {
@@ -786,7 +828,7 @@
                 if (contexto.entreEntradas) {
                     doc.setFont('helvetica', 'normal');
                     doc.setFontSize(8);
-                    doc.text('Cada salida seleccionada se resta una sola vez de la entrada. La posición de las filas sin hora es orientativa y se basa en el VDC cuando existe.', left, 41);
+                    doc.text('Saldo desde 0.000 por producto, unidad y grifo. Solo se acumulan filas visibles con fecha. Sin hora, el orden por VDC es orientativo.', left, 41);
                 }
                 // El espacio forma parte de la entrada para que no quede suelto al cambiar de página.
                 const espacioEntrada = 6;
@@ -953,18 +995,22 @@
                 colores.set(`${etiqueta} (S/)`, color);
             }
             const columnas = [
-                'Período', 'Factura', 'Desde', 'Und.', 'Entrada', 'Total de salidas', 'Diferencia',
+                'Período', 'Factura', 'Desde', 'Und.', 'Saldo inicial', 'Entrada', 'Total de salidas', 'Diferencia', 'Saldo final',
                 ...etiquetas, 'Hasta (excl.)', 'Producto', 'Grifo', 'N.º entradas',
                 ...etiquetas.map((nombre) => `N.º ${nombre}`), 'N.º total de salidas', 'Salidas sin hora',
                 'Entrada (S/)', ...etiquetas.map((nombre) => `${nombre} (S/)`), 'Total de salidas (S/)'
             ];
+            const saldoExcel = (valor) => valor === null ? null : {
+                ...cantidadExcel(valor), z: '#,##0.000;[Red]-#,##0.000;0.000'
+            };
             const periodos = cierres.map(({ cierre, siguiente }) => {
                 const { nombre, inicio, entradas, salidas, porClase, referencia, diferencia, sinHora } = cierre;
                 const desglose = clases.map((clase) => porClase.get(clase));
                 const hasta = siguiente ? fechaExcel(siguiente.fechaEmision, siguiente.emision) : 'Fin del reporte';
                 return [
                     nombre, inicio?.factura || null, inicio ? fechaExcel(inicio.fechaEmision, inicio.emision) : null, referencia.unidad,
-                    cantidadExcel(entradas.cantidad), cantidadExcel(salidas.cantidad), cantidadExcel(diferencia, true),
+                    saldoExcel(cierre.saldoInicial), cantidadExcel(entradas.cantidad), cantidadExcel(salidas.cantidad),
+                    cantidadExcel(diferencia, true), saldoExcel(cierre.saldoFinal),
                     ...desglose.map((grupo) => cantidadExcel(grupo?.cantidad ?? 0)),
                     referencia.fechaEmision ? hasta : null, referencia.producto, referencia.grifo,
                     entradas.numeroMovimientos, ...desglose.map((grupo) => grupo?.numeroMovimientos ?? 0),
@@ -973,7 +1019,7 @@
                 ];
             });
             agregarHoja('Por período', columnas, periodos, true,
-                'Diferencia = entrada − total de salidas. El total incluye todas las clasificaciones seleccionadas. Cada período termina antes de la siguiente entrada.', colores);
+                'Saldo final = saldo inicial + entradas − salidas. Cada producto, unidad y grifo parte de 0.000. Solo se acumulan movimientos visibles con fecha de emisión.', colores);
         }
 
         if (porDuenos) {
@@ -998,7 +1044,8 @@
         const excel = dialog.querySelector('[data-comb-resumen-excel]');
         const ordenVdc = dialog.querySelector('[data-comb-resumen-orden-vdc]');
         const notaVdc = dialog.querySelector('[data-comb-resumen-nota-vdc]');
-        ordenVdc.addEventListener('change', () => { notaVdc.hidden = !ordenVdc.checked; });
+        const panelSaldos = dialog.querySelector('[data-comb-resumen-saldos]');
+        const tablaSaldos = panelSaldos.querySelector('tbody');
         const status = dialog.querySelector('[data-comb-resumen-status]');
         const error = dialog.querySelector('[data-comb-resumen-error]');
         const paneles = Array.from(dialog.querySelectorAll('[data-comb-resumen-panel]'));
@@ -1008,12 +1055,39 @@
         let grupos = [];
         let secciones = [];
         let consolidadoDuenos = [];
+        let entreEntradas = null;
         let porClasificacion = false;
         let exportando = false;
 
         const clasificacionesMarcadas = () => Array.from(opcionesClasificacion.querySelectorAll('input:checked'), (input) => input.value);
         const actualizarBotones = () => {
             pdf.disabled = excel.disabled = exportando || !grupos.length;
+        };
+
+        const renderSaldos = () => {
+            notaVdc.hidden = !ordenVdc.checked;
+            entreEntradas = ordenVdc.checked ? prepararDetalleEntreEntradas(grupos) : null;
+            tablaSaldos.replaceChildren();
+            panelSaldos.hidden = !entreEntradas?.length;
+            if (panelSaldos.hidden) return;
+            for (const { cierre } of entreEntradas) {
+                if (!cierre) continue;
+                const { nombre, inicio, referencia, saldoInicial, entradas, salidas, diferencia, saldoFinal } = cierre;
+                const fila = tablaSaldos.insertRow();
+                const identificador = (texto, detalle) => {
+                    const celda = fila.insertCell();
+                    celda.textContent = texto;
+                    if (detalle) celda.appendChild(document.createElement('small')).textContent = detalle;
+                };
+                identificador(nombre, inicio?.factura);
+                identificador(referencia.producto, referencia.grifo);
+                fila.insertCell().textContent = referencia.unidad;
+                for (const valor of [saldoInicial, entradas.cantidad, salidas.cantidad, diferencia, saldoFinal]) {
+                    const celda = fila.insertCell();
+                    celda.className = valor < 0 ? 'stock-num es-negativo' : 'stock-num';
+                    celda.textContent = valor === null ? '—' : formatoCantidad.format(valor / 1000);
+                }
+            }
         };
 
         const render = () => {
@@ -1024,6 +1098,7 @@
                 && (!porClasificacion || marcadas.has(mov.clasificacion)));
             grupos = agruparResumen(seleccion, porClasificacion);
             secciones = prepararResumenMensual(grupos, porClasificacion);
+            renderSaldos();
             const numeroColumnas = porClasificacion ? 7 : 6;
             for (const panel of paneles) {
                 const tipoPanel = panel.dataset.combResumenPanel;
@@ -1122,6 +1197,7 @@
         tipo.addEventListener('change', render);
         producto.addEventListener('change', render);
         opcionesClasificacion.addEventListener('change', render);
+        ordenVdc.addEventListener('change', renderSaldos);
         const exportar = async (formato) => {
             if (!grupos.length || exportando) return;
             error.hidden = true;
@@ -1145,8 +1221,7 @@
             try {
                 const generar = esExcel ? exportResumenExcel : exportResumenPdf;
                 await generar(grupos, secciones, {
-                    filtros, alcance, porClasificacion, consolidadoDuenos,
-                    entreEntradas: ordenVdc.checked ? prepararDetalleEntreEntradas(grupos) : null
+                    filtros, alcance, porClasificacion, consolidadoDuenos, entreEntradas
                 });
             } catch (exception) {
                 console.error(exception);
