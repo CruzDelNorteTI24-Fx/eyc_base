@@ -176,17 +176,17 @@ function comb_copy_registration_times(mysqli $conn, array $targets, bool $differ
     }
 }
 
-function comb_suggested_emission_date(string $observation): string
+function comb_observation_dates(string $observation): array
 {
     $pattern = '~(?<![\p{L}\p{N}/])(?|
         ([0-9]{2})/([0-9]{2})/([0-9]{4}|[0-9]{2})
         | (?<!\p{N}\.)([0-9]{2})\.([0-9]{2})\.([0-9]{4}|[0-9]{2})(?!\.\p{N})
     )(?![\p{L}\p{N}/])~ux';
     if (!preg_match_all($pattern, $observation, $matches, PREG_SET_ORDER)) {
-        return '';
+        return [];
     }
 
-    $suggestion = '';
+    $dates = [];
     foreach ($matches as [, $day, $month, $year]) {
         if (strlen($year) === 2) {
             $year = '20' . $year;
@@ -195,12 +195,77 @@ function comb_suggested_emission_date(string $observation): string
         if ($date < '1000-01-01') {
             continue;
         }
-        if ($suggestion !== '' && $suggestion !== $date) {
-            return '';
-        }
-        $suggestion = $date;
+        $dates[$date] = true;
     }
-    return $suggestion;
+    return array_keys($dates);
+}
+
+function comb_matches_dates(string $filter, string $registro, string $emision, array $dates): bool
+{
+    $obs = count($dates) === 1 ? $dates[0] : '';
+    $emisionRegistro = $emision !== '' && $registro !== '' && $emision !== $registro;
+    $obsRegistro = $obs !== '' && $registro !== '' && $obs !== $registro;
+    $obsEmision = $obs !== '' && $emision !== '' && $obs !== $emision;
+
+    switch ($filter) {
+        case 'diferencias': return $emisionRegistro || $obsRegistro || $obsEmision;
+        case 'emision_registro': return $emisionRegistro;
+        case 'obs_registro': return $obsRegistro;
+        case 'obs_emision': return $obsEmision;
+        case 'coinciden': return $obs !== '' && $obs === $registro && $obs === $emision;
+        case 'sin_obs': return !$dates;
+        case 'varias_obs': return count($dates) > 1;
+        default: return true;
+    }
+}
+
+// El límite se aplica a coincidencias. Leer sin almacenar todo el historial en memoria.
+function comb_history_rows(mysqli $conn, string $sql, string $types, array $params, string $filter): array
+{
+    $limit = 3000;
+    if ($filter === '' || $filter === 'emision_registro') {
+        $sql .= ' LIMIT ' . $limit;
+    }
+    $stmt = $conn->prepare($sql);
+    if (!$stmt) {
+        throw new RuntimeException('No se pudo preparar el historial de combustible.');
+    }
+    try {
+        comb_bind_params($stmt, $types, $params);
+        if (!$stmt->execute()) {
+            throw new RuntimeException('No se pudo consultar el historial de combustible.');
+        }
+        $meta = $stmt->result_metadata();
+        $columns = array_column($meta->fetch_fields(), 'name');
+        $meta->free();
+        $values = array_fill(0, count($columns), null);
+        $stmt->bind_result(...$values);
+
+        $rows = [];
+        while (count($rows) < $limit && $stmt->fetch()) {
+            // Copiar los valores porque bind_result reutiliza referencias entre filas.
+            $row = [];
+            foreach ($columns as $index => $name) {
+                $row[$name] = $values[$index];
+            }
+            $registro = comb_valid_date(substr((string)$row['fecha'], 0, 10), '');
+            $emision = comb_valid_date($row['fecha_emision'], '');
+            $dates = comb_observation_dates((string)$row['observacion']);
+            if (!comb_matches_dates($filter, $registro, $emision, $dates)) {
+                continue;
+            }
+            $row['dia_registro'] = $registro;
+            $row['fecha_obs'] = count($dates) === 1 ? $dates[0] : '';
+            $row['varias_obs'] = count($dates) > 1;
+            $rows[] = $row;
+        }
+        if ($stmt->errno) {
+            throw new RuntimeException('No se pudo completar la lectura del historial.');
+        }
+        return $rows;
+    } finally {
+        $stmt->close();
+    }
 }
 
 function comb_period_label(string $desde, string $hasta): string
@@ -543,6 +608,20 @@ if (!in_array($grupo, $gruposValidos, true)) {
 
 $placa = trim((string)($_GET['placa'] ?? ''));
 $buscar = trim((string)($_GET['buscar'] ?? ''));
+$opcionesFechas = [
+    '' => 'Todas',
+    'diferencias' => 'Alguna diferencia',
+    'emision_registro' => 'Emisión ≠ registro',
+    'obs_registro' => 'Observación ≠ registro',
+    'obs_emision' => 'Observación ≠ emisión',
+    'coinciden' => 'Las tres coinciden',
+    'sin_obs' => 'Sin fecha en observación',
+    'varias_obs' => 'Varias fechas en observación',
+];
+$compararFechas = $_GET['comparar_fechas'] ?? '';
+if (!is_string($compararFechas) || !isset($opcionesFechas[$compararFechas])) {
+    $compararFechas = '';
+}
 
 $rows = [];
 $grifos = [];
@@ -644,6 +723,11 @@ try {
     $where = ['p.clm_alm_producto_idCATEGORIA = 11'];
     $types = '';
     $params = [];
+
+    if ($compararFechas === 'emision_registro') {
+        $where[] = "m.clm_alm_mov_fecha_emision >= '1000-01-01' AND m.clm_alm_mov_fecha_registro >= '1000-01-01'
+                    AND m.clm_alm_mov_fecha_emision <> DATE(m.clm_alm_mov_fecha_registro)";
+    }
 
     if ($desde !== '') {
         $where[] = 'm.clm_alm_mov_fecha_registro >= ?';
@@ -780,10 +864,9 @@ try {
         LEFT JOIN tb_notas_salida ns ON ns.clm_nota_id = m.clm_alm_mov_idNOTA
         $saldoInicialJoin
         WHERE " . implode(' AND ', $where) . "
-        ORDER BY m.clm_alm_mov_fecha_registro DESC, m.clm_alm_mov_id DESC
-        LIMIT 3000";
+        ORDER BY m.clm_alm_mov_fecha_registro DESC, m.clm_alm_mov_id DESC";
 
-    $rows = comb_fetch_all($conn, $sql, $types, $params);
+    $rows = comb_history_rows($conn, $sql, $types, $params, $compararFechas);
 
     $unidadSet = [];
     foreach ($rows as $row) {
@@ -868,7 +951,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/footer_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/content_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/inventario_stock_eyc.css') ?>">
-    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3&horas-registro=1') ?>">
+    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3&horas-registro=1&comparar-fechas=1') ?>">
 </head>
 <body>
 <?php eyc_render_sidebar(); ?>
@@ -1010,6 +1093,14 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                 <span>Placa contiene</span>
                 <input type="text" name="placa" value="<?= comb_h($placa) ?>" placeholder="ABC-321 o 158" autocomplete="off">
             </label>
+            <label class="stock-field">
+                <span>Comparar fechas</span>
+                <select name="comparar_fechas" title="Compara solo el día de registro, emisión y observación">
+                    <?php foreach ($opcionesFechas as $clave => $etiqueta): ?>
+                        <option value="<?= comb_h($clave) ?>" <?= $compararFechas === $clave ? 'selected' : '' ?>><?= comb_h($etiqueta) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </label>
             <label class="stock-field stock-field--search comb-filter-search">
                 <span>Buscar</span>
                 <i class="bi bi-search"></i>
@@ -1047,7 +1138,10 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                         <?php endif; ?>
                     </div>
                 </div>
-                <span class="stock-pill" data-combustible-visible-pill><?= number_format($kpis['movimientos']) ?> registros</span>
+                <div class="comb-counts">
+                    <span class="comb-diff-count" data-comb-date-count hidden></span>
+                    <span class="stock-pill" data-combustible-visible-pill><?= number_format($kpis['movimientos']) ?> registros</span>
+                </div>
             </header>
 
             <?php if ($canAddEmision): ?>
@@ -1109,6 +1203,9 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                                 <tr data-combustible-row
                                     data-search="<?= comb_h(strtolower($searchBlob)) ?>"
                                     data-tipo="<?= comb_h($tipoRow) ?>"
+                                    data-dia-registro="<?= comb_h($row['dia_registro']) ?>"
+                                    data-dia-observacion="<?= comb_h($row['fecha_obs']) ?>"
+                                    <?= $row['varias_obs'] ? 'data-varias-fechas' : '' ?>
                                     data-fecha-emision="<?= comb_h($fechaEmisionIso) ?>"
                                     data-hora-emision="<?= comb_h($horaEmision) ?>"
                                     <?php if ($canAddEmision && $horaEmisionDisponible && $row['hora_emision'] === null && !empty($row['fecha'])): ?>
@@ -1148,7 +1245,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                                     <td class="comb-emision-cell" data-comb-export-text="<?= comb_h($fechaEmisionDisplay) ?>">
                                         <span><?= comb_h($fechaEmisionDisplay) ?></span>
                                         <?php if ($canAddEmision && $fechaEmision === null): ?>
-                                            <?php $fechaSugerida = comb_suggested_emission_date($row['observacion'] ?? ''); ?>
+                                            <?php $fechaSugerida = $row['fecha_obs']; ?>
                                             <?php if ($fechaSugerida !== ''): ?>
                                                 <?php $fechaSugeridaDisplay = date('d/m/Y', strtotime($fechaSugerida)); ?>
                                                 <button type="button" class="comb-emision-add comb-emision-suggest"
@@ -1165,7 +1262,10 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                                             </button>
                                         <?php endif; ?>
                                     </td>
-                                    <td><?= comb_observacion_html($row['observacion'] ?? '') ?></td>
+                                    <td>
+                                        <span data-comb-obs-text><?= comb_observacion_html($row['observacion'] ?? '') ?></span>
+                                        <div class="comb-date-check" data-comb-date-check></div>
+                                    </td>
                                     <td class="comb-classification-cell" data-comb-classification-column hidden>
                                         <span class="comb-classification comb-classification--<?= comb_h($clasificacion['class']) ?>"><?= comb_h($clasificacion['label']) ?></span>
                                     </td>
@@ -1580,7 +1680,8 @@ window.eyc_COMBUSTIBLE_REPORT = {
     subtitle: 'Movimientos operativos por grifo',
     docCode: 'COM_RPT_HIST_COMB',
     period: <?= json_encode($periodoLabel, JSON_UNESCAPED_UNICODE) ?>,
-    filters: <?= json_encode([$emisionLabel, $tipoLabel, $selectedProductoLabel, $selectedGrifoLabel, $grupoLabel, $placaLabel], JSON_UNESCAPED_UNICODE) ?>,
+    filters: <?= json_encode([$emisionLabel, $tipoLabel, $selectedProductoLabel, $selectedGrifoLabel, $grupoLabel, $placaLabel,
+        $compararFechas === '' ? '' : 'Fechas: ' . str_replace(' ≠ ', ' distinta de ', $opcionesFechas[$compararFechas])], JSON_UNESCAPED_UNICODE) ?>,
     generatedBy: <?= json_encode($nombreUsuario, JSON_UNESCAPED_UNICODE) ?>,
     dni: <?= json_encode((string)$dniUsuario, JSON_UNESCAPED_UNICODE) ?>,
     fileBase: <?= json_encode('Movimientos_Combustible_' . date('Ymd_His'), JSON_UNESCAPED_UNICODE) ?>,
@@ -1603,7 +1704,7 @@ window.eyc_NOTA_PDF_CONFIG = {
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_tanqueada.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_abastecimiento.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/nota_pdf_eyc.js') ?>"></script>
-<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=1') ?>"></script>
+<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=1&comparar-fechas=1') ?>"></script>
 <script src="<?= eyc_asset('assets/js/sidebar_eyc.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/header_eyc.js') ?>"></script>
 </body>

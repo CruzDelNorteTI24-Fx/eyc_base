@@ -17,8 +17,53 @@
         return text.length > size ? `${text.slice(0, size - 1)}...` : text;
     };
 
+    const diffCount = document.querySelector('[data-comb-date-count]');
+    const updateDateCheck = (row) => {
+        const check = row.querySelector('[data-comb-date-check]');
+        if (!check) return;
+        const { diaRegistro: registro, fechaEmision: emision, diaObservacion: obs } = row.dataset;
+        const sinObs = row.hasAttribute('data-varias-fechas') ? 'Varias fechas en observación' : 'Sin fecha en observación';
+        const dias = new Set([registro, emision, obs].filter(Boolean));
+        row.toggleAttribute('data-comb-date-diff', dias.size > 1);
+        check.title = [
+            'Registro ' + (registro ? fechaResumen(registro) : 'sin fecha'),
+            'Emisión ' + (emision ? fechaResumen(emision) : 'sin fecha'),
+            obs ? 'Observación ' + fechaResumen(obs) : sinObs
+        ].join(' · ');
+        check.replaceChildren();
+        const badge = (text, state) => {
+            const span = document.createElement('span');
+            span.className = 'comb-date-' + state;
+            span.textContent = text;
+            check.append(span);
+        };
+        if (obs && obs === registro && obs === emision) {
+            badge('Las tres fechas coinciden', 'equal');
+        } else if (obs) {
+            badge('Obs. ' + fechaResumen(obs), 'day');
+            const compare = (day, name) => {
+                if (!day) badge('Sin ' + name, 'missing');
+                else if (day === obs) badge('= ' + name, 'equal');
+                else badge('≠ ' + name, 'diff');
+            };
+            compare(registro, 'registro');
+            compare(emision, 'emisión');
+        } else {
+            badge(sinObs, 'missing');
+            if (!registro || !emision) badge(!emision ? 'Sin emisión' : 'Sin registro', 'missing');
+            else if (registro === emision) badge('Emisión = registro', 'equal');
+            else badge('Emisión ≠ registro', 'diff');
+        }
+    };
+
     const updateCount = () => {
-        const count = visibleRows().length;
+        const visible = visibleRows();
+        const count = visible.length;
+        if (diffCount) {
+            const differences = visible.filter(row => row.hasAttribute('data-comb-date-diff')).length;
+            diffCount.textContent = differences.toLocaleString('es-PE') + ' con diferencias de fecha';
+            diffCount.hidden = differences === 0;
+        }
         const formatted = new Intl.NumberFormat('es-PE').format(count);
         if (countNode) countNode.textContent = formatted;
         if (pillNode) pillNode.textContent = `${formatted} registros`;
@@ -55,6 +100,7 @@
     };
 
     const getCellExportText = (cell) => {
+        cell = cell.querySelector('[data-comb-obs-text]') || cell;
         if (cell.dataset.combExportText) return clean(cell.dataset.combExportText);
         if (!cell.querySelector('[data-comb-additional-price][hidden]')) return clean(cell.textContent);
         const copy = cell.cloneNode(true);
@@ -299,6 +345,7 @@
                 cell.textContent = data.fecha_display;
                 cell.dataset.combExportText = data.fecha_display;
                 row.dataset.fechaEmision = data.fecha_emision;
+                updateDateCheck(row);
                 botonHora(row);
                 row.dataset.search = (row.dataset.search || '') + ' ' + data.fecha_emision + ' ' + data.fecha_display;
                 applySearch();
@@ -384,6 +431,7 @@
         .map((row) => {
             const { tipo, fechaEmision, productoId, cantidad, monto } = row.dataset;
             const cells = row.children;
+            const observacion = getCellExportText(cells[13]);
             const categoria = clean(row.querySelector('[data-comb-classification-column]')?.textContent) || 'Sin clasificación';
             const dueno = porDuenos ? clean(row.querySelector('[data-comb-owner-column]')?.textContent) : '';
             return {
@@ -394,14 +442,14 @@
                 productoId,
                 producto: clean(cells[5].textContent),
                 clasificacion: categoria,
-                factura: tipo === 'ENTRADA' ? cells[13].textContent.match(patronFactura)?.[0].toUpperCase() : null,
+                factura: tipo === 'ENTRADA' ? observacion.match(patronFactura)?.[0].toUpperCase() : null,
                 unidad: clean(cells[6].textContent),
                 nota: getCellExportText(cells[3]),
                 grifoId: row.dataset.grifoId,
                 grifo: clean(cells[4].textContent),
                 placa: clean(cells[7].textContent),
                 dueno: dueno === '—' || dueno === '-' ? '' : dueno,
-                observacion: getCellExportText(cells[13]),
+                observacion,
                 numeroMovimientos: 1,
                 // Los enteros conservan los decimales de las columnas MySQL al sumar.
                 saldoAnterior: Math.round(Number(row.dataset.saldoInicial ?? 0) * 1000),
@@ -1696,6 +1744,7 @@
         window.XLSX.writeFile(wb, `${report.fileBase || 'Movimientos_Combustible'}.xlsx`);
     };
 
+    rows.forEach(updateDateCheck);
     if (searchInput) {
         searchInput.addEventListener('input', applySearch);
         applySearch();

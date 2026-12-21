@@ -114,8 +114,63 @@
     min-width: 0;
 }
 
-.comb-filter-search {
-    grid-column: span 2;
+.comb-counts,
+.comb-date-check {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.comb-counts {
+    justify-content: flex-end;
+    font-size: .8rem;
+    font-weight: 800;
+}
+
+.comb-counts > span {
+    padding: 6px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.comb-counts .stock-pill {
+    background: #eef7ff;
+    color: #176fa9;
+}
+
+.comb-date-check {
+    margin-top: 4px;
+    font-size: .75rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.comb-date-check span {
+    padding: 2px 5px;
+    border-radius: 4px;
+    white-space: nowrap;
+}
+
+.comb-date-day {
+    color: #334155;
+    background: #eff5fb;
+}
+
+.comb-date-equal {
+    background: #eaf7f2;
+    color: #11644c;
+}
+
+.comb-date-diff,
+.comb-diff-count {
+    background: #fff1dd;
+    color: #934106;
+}
+
+.comb-date-missing {
+    color: #495b72;
+    background: #f1f4f8;
 }
 
 .comb-filters .stock-filter-actions {
