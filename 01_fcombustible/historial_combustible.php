@@ -95,11 +95,11 @@ function comb_has_emission_time(mysqli $conn): bool
     return false;
 }
 
-function comb_hour_targets($json, bool $differentDay): array
+function comb_hour_targets($json, bool $allowDifferentDays): array
 {
     // Una cadena JSON evita truncar el lote por max_input_vars de PHP.
     $rows = is_string($json) ? json_decode($json, true, 4) : null;
-    if (!is_array($rows) || !$rows || count($rows) > 3000 || ($differentDay && count($rows) !== 1)) {
+    if (!is_array($rows) || !$rows || count($rows) > 3000) {
         return [];
     }
     $targets = [];
@@ -109,7 +109,8 @@ function comb_hour_targets($json, bool $differentDay): array
         $registered = $row['registro'] ?? '';
         if (!is_int($id) || $id < 1 || isset($targets[$id]) || $date < '1000-01-01'
             || !is_string($registered) || !preg_match('/^\d{4}-\d\d-\d\d (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/D', $registered)
-            || (($date !== substr($registered, 0, 10)) !== $differentDay)) {
+            || comb_valid_date(substr($registered, 0, 10), '') < '1000-01-01'
+            || (!$allowDifferentDays && $date !== substr($registered, 0, 10))) {
             return [];
         }
         $targets[$id] = ['emision' => $date, 'registro' => $registered];
@@ -117,14 +118,14 @@ function comb_hour_targets($json, bool $differentDay): array
     return $targets;
 }
 
-function comb_copy_registration_times(mysqli $conn, array $targets, bool $differentDay): array
+function comb_copy_registration_times(mysqli $conn, array $targets, bool $allowDifferentDays): array
 {
     // Bloquear y volver a comprobar las filas de la vista previa antes de copiarlas.
     $eligible = "p.clm_alm_producto_idCATEGORIA = 11
                  AND m.clm_alm_mov_hora_emision IS NULL
                  AND m.clm_alm_mov_fecha_emision IS NOT NULL
                  AND m.clm_alm_mov_fecha_registro IS NOT NULL";
-    if (!$differentDay) {
+    if (!$allowDifferentDays) {
         $eligible .= ' AND m.clm_alm_mov_fecha_emision = DATE(m.clm_alm_mov_fecha_registro)';
     }
     $join = 'tb_alm_movimientos m INNER JOIN tb_alm_producto p ON p.clm_alm_producto_id = m.clm_alm_mov_idPRODUCTO';
@@ -415,8 +416,8 @@ if ($isPost) {
         comb_hist_json(['ok' => false, 'message' => 'La validación de seguridad venció. Actualiza la página.'], 403);
     }
     if ($accionPost === 'copiar_horas_registro') {
-        $otroDia = ($_POST['confirmar_otro_dia'] ?? '') === '1';
-        $objetivos = comb_hour_targets($_POST['movimientos'] ?? null, $otroDia);
+        $incluirOtrosDias = ($_POST['confirmar_otro_dia'] ?? '') === '1';
+        $objetivos = comb_hour_targets($_POST['movimientos'] ?? null, $incluirOtrosDias);
         if (!$objetivos) {
             comb_hist_json(['ok' => false, 'message' => 'Revisa los movimientos y las fechas antes de copiar la hora.'], 422);
         }
@@ -450,7 +451,7 @@ if ($isPost && $accionPost === 'copiar_horas_registro') {
             $status = 409;
             $response = ['ok' => false, 'message' => 'La columna de hora de emisión no está disponible en EYC.'];
         } else {
-            $horas = comb_copy_registration_times($conn, $objetivos, $otroDia);
+            $horas = comb_copy_registration_times($conn, $objetivos, $incluirOtrosDias);
             $status = $horas ? 200 : 409;
             $response = $horas
                 ? ['ok' => true, 'horas' => $horas]
@@ -865,7 +866,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/footer_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/content_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/inventario_stock_eyc.css') ?>">
-    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3&horas-registro=1&comparar-fechas=2') ?>">
+    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3&horas-registro=2&comparar-fechas=2') ?>">
 </head>
 <body>
 <?php eyc_render_sidebar(); ?>
@@ -1231,11 +1232,22 @@ require_once __DIR__ . '/../layout/content_eyc.php';
             </button>
         </header>
         <p data-comb-horas-descripcion></p>
+        <div class="comb-horas-grupos" data-comb-horas-grupos hidden>
+            <div>
+                <span>Registro y emisión del mismo día</span>
+                <strong data-comb-horas-mismo-dia></strong>
+            </div>
+            <label>
+                <input type="checkbox" data-comb-horas-incluir-otros autocomplete="off">
+                <span>Incluir movimientos registrados otro día</span>
+                <strong data-comb-horas-otros-dias></strong>
+            </label>
+        </div>
         <p class="comb-horas-aviso" data-comb-horas-aviso hidden></p>
         <p class="comb-emision-message" data-comb-horas-error role="alert"></p>
         <div class="comb-emision-dialog__actions">
             <button type="button" class="stock-btn stock-btn--soft" data-comb-horas-cancel autofocus>Cancelar</button>
-            <button type="submit" class="stock-btn stock-btn--primary" data-comb-horas-confirmar>Copiar horas</button>
+            <button type="submit" class="stock-btn stock-btn--primary" data-comb-horas-confirmar aria-live="polite">Copiar horas</button>
         </div>
     </form>
 </dialog>
@@ -1616,6 +1628,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
 window.eyc_COMBUSTIBLE_REPORT = {
     desdeEmision: <?= json_encode($desdeEmision) ?>,
     title: 'HISTORIAL DE COMBUSTIBLE',
+    includeDateChecks: <?= json_encode($canAddEmision) ?>,
     subtitle: 'Movimientos operativos por grifo',
     docCode: 'COM_RPT_HIST_COMB',
     period: <?= json_encode($periodoLabel, JSON_UNESCAPED_UNICODE) ?>,
@@ -1642,7 +1655,7 @@ window.eyc_NOTA_PDF_CONFIG = {
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_tanqueada.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_abastecimiento.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/nota_pdf_eyc.js') ?>"></script>
-<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=1&comparar-fechas=2') ?>"></script>
+<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=2&comparar-fechas=2&excel-fechas=1') ?>"></script>
 <script src="<?= eyc_asset('assets/js/sidebar_eyc.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/header_eyc.js') ?>"></script>
 </body>

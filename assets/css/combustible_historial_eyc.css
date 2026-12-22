@@ -378,6 +378,47 @@
     padding: 10px 12px;
 }
 
+.comb-horas-grupos {
+    border: 1px solid #dbe5ef;
+    border-radius: 8px;
+    color: #24415c;
+    font-size: .86rem;
+    overflow: hidden;
+}
+
+.comb-horas-grupos > div,
+.comb-horas-grupos > label {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 10px 12px;
+}
+
+.comb-horas-grupos > label {
+    margin: 0;
+    background: #fff7e8;
+    color: #874314;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.comb-horas-grupos input {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    accent-color: #a34c07;
+}
+
+.comb-horas-grupos strong {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.comb-horas-dialog [data-comb-horas-confirmar]:disabled {
+    opacity: .55;
+    cursor: default;
+}
+
 .comb-emision-cell .comb-emision-message {
     max-width: 210px;
     margin-top: 5px;

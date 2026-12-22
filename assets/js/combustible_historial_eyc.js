@@ -72,11 +72,13 @@
     };
 
     const diffCount = document.querySelector('[data-comb-date-count]');
+    const missingObservationDate = row => row.hasAttribute('data-varias-fechas')
+        ? 'Varias fechas en observación' : 'Sin fecha en observación';
     const updateDateCheck = (row) => {
         const check = row.querySelector('[data-comb-date-check]');
         if (!check) return;
         const { diaRegistro: registro, fechaEmision: emision, diaObservacion: obs } = row.dataset;
-        const sinObs = row.hasAttribute('data-varias-fechas') ? 'Varias fechas en observación' : 'Sin fecha en observación';
+        const sinObs = missingObservationDate(row);
         const dias = new Set([registro, emision, obs].filter(Boolean));
         row.toggleAttribute('data-comb-date-diff', dias.size > 1);
         check.title = [
@@ -175,12 +177,38 @@
         return clean(copy.textContent) || '-';
     };
 
-    const getTablePayload = () => {
+    const dateCheckHeaders = report.includeDateChecks === true && datePanel
+        ? ['Fecha en observación', 'Obs. vs. registro', 'Obs. vs. emisión', 'Emisión vs. registro'] : [];
+
+    const compareExcelDays = (first, second, missing) => {
+        if (!first || !second) return missing;
+        const equal = first === second;
+        return {
+            t: 's', v: equal ? 'Coincide' : 'Difiere',
+            z: equal ? 'General;General;General;[Color10]@' : 'General;General;General;[Color46]@'
+        };
+    };
+
+    // Usar los días validados de la fila, también después de guardar una emisión.
+    const dateCheckValues = (row) => {
+        if (!dateCheckHeaders.length) return [];
+        const { diaObservacion: obs, diaRegistro: registro, fechaEmision: emision } = row.dataset;
+        const date = !obs ? missingObservationDate(row) : obs < '1900-03-01'
+            ? fechaResumen(obs) : { t: 'd', v: new Date(obs + 'T00:00:00'), z: 'dd/mm/yyyy' };
+        return [
+            date,
+            compareExcelDays(obs, registro, obs ? 'Sin registro' : 'No comparable'),
+            compareExcelDays(obs, emision, obs ? 'Sin emisión' : 'No comparable'),
+            compareExcelDays(emision, registro, emision ? 'Sin registro' : 'Sin emisión')
+        ];
+    };
+
+    const getTablePayload = (selectedRows = visibleRows()) => {
         if (!table) return { head: [], body: [], columns: [] };
         const headers = Array.from(table.querySelectorAll('thead th'));
         const columns = headers.flatMap((th, index) => th.hidden ? [] : [index]);
         const head = columns.map((index) => clean(headers[index].textContent));
-        const body = visibleRows().map((row) => columns.map((index) => getCellExportText(row.children[index])));
+        const body = selectedRows.map((row) => columns.map((index) => getCellExportText(row.children[index])));
         return { head, body, columns };
     };
 
@@ -239,11 +267,11 @@
         };
         const contarHoras = () => {
             if (!lote) return;
-            const cantidad = pendientes().filter(row => !otroDia(row)).length;
+            const cantidad = pendientes().length;
             lote.querySelector('[data-comb-horas-cuenta]').textContent = formatoMovimientos.format(cantidad);
             lote.disabled = saving || !cantidad;
-            lote.title = cantidad ? 'Completar las horas pendientes del mismo día en las filas visibles'
-                : 'No hay horas pendientes con fecha de emisión y registro del mismo día.';
+            lote.title = cantidad ? 'Revisar las horas pendientes de las filas visibles, incluidas las de otro día'
+                : 'No hay horas pendientes para copiar en las filas visibles.';
         };
 
         if (lote && horasDialog) {
@@ -252,9 +280,13 @@
             const aviso = horasDialog.querySelector('[data-comb-horas-aviso]');
             const error = horasDialog.querySelector('[data-comb-horas-error]');
             const confirmar = horasDialog.querySelector('[data-comb-horas-confirmar]');
-            let seleccion = [];
+            const grupos = horasDialog.querySelector('[data-comb-horas-grupos]');
+            const incluir = horasDialog.querySelector('[data-comb-horas-incluir-otros]');
+            let candidatas = [];
+            let esIndividual = false;
+            const seleccion = () => esIndividual || incluir.checked ? candidatas : candidatas.filter(row => !otroDia(row));
 
-            const copiar = async (filas, distinto) => {
+            const copiar = async (filas, incluirOtrosDias) => {
                 if (saving || !filas.length) return;
                 const movimientos = filas.map(({ dataset }) => ({
                     id: Number(dataset.horaId), emision: dataset.fechaEmision, registro: dataset.registro
@@ -263,10 +295,10 @@
                 payload.set('action', 'copiar_horas_registro');
                 payload.set('csrf', form.elements.namedItem('csrf').value);
                 payload.set('movimientos', JSON.stringify(movimientos));
-                if (distinto) payload.set('confirmar_otro_dia', '1');
-                const individual = !horasDialog.open;
+                if (incluirOtrosDias) payload.set('confirmar_otro_dia', '1');
+                const directo = !horasDialog.open;
                 const cell = filas[0].querySelector('.comb-emision-cell');
-                const controles = individual ? cell.querySelectorAll('button') : horasDialog.querySelectorAll('button');
+                const controles = directo ? cell.querySelectorAll('button') : horasDialog.querySelectorAll('button, input');
                 saving = true;
                 lote.disabled = true;
                 controles.forEach(control => { control.disabled = true; });
@@ -290,20 +322,20 @@
                         emision.dataset.combExportText = fechaResumen(row.dataset.fechaEmision) + ' ' + hora;
                         emision.textContent = emision.dataset.combExportText;
                     }
-                    if (!individual) horasDialog.close();
+                    if (!directo) horasDialog.close();
                     applySearch();
                     const omitidas = filas.length - guardadas.length;
                     const resumen = guardadas.length === 1 ? 'Se copió 1 hora de registro.' : `Se copiaron ${guardadas.length} horas de registro.`;
                     const cambios = omitidas === 1 ? 'Se omitió 1 por cambios.' : `Se omitieron ${omitidas} por cambios.`;
                     estado.textContent = resumen + (omitidas ? ' ' + cambios + ' Actualiza el historial.' : '');
-                    if (individual || distinto) {
+                    if (directo || esIndividual) {
                         cell.tabIndex = -1;
                         cell.focus({ preventScroll: true });
                     }
                     toast(estado.textContent, omitidas ? 'info' : 'success');
                 } catch (err) {
-                    const destino = individual ? agregar(cell, 'p', '', 'comb-emision-message') : error;
-                    if (individual) destino.dataset.combHoraError = '';
+                    const destino = directo ? agregar(cell, 'p', '', 'comb-emision-message') : error;
+                    if (directo) destino.dataset.combHoraError = '';
                     destino.textContent = err instanceof SyntaxError || err instanceof TypeError
                         ? 'No se pudo confirmar el guardado. Actualiza el historial antes de reintentar.'
                         : err.message;
@@ -313,24 +345,40 @@
                     contarHoras();
                 }
             };
-            const revisar = (filas, excluidas = 0) => {
-                seleccion = filas;
-                const row = filas[0];
-                const distinto = otroDia(row);
+            const actualizarLote = () => {
+                const cantidad = seleccion().length;
+                confirmar.disabled = saving || cantidad === 0;
+                confirmar.textContent = cantidad === 1 ? 'Copiar 1 hora' : `Copiar ${formatoMovimientos.format(cantidad)} horas`;
                 error.textContent = '';
-                titulo.textContent = distinto ? 'El registro es de otro día' : 'Copiar horas de registro';
-                descripcion.textContent = distinto
-                    ? `Movimiento #${row.dataset.horaId}. Se registró el ${fechaResumen(row.dataset.registro.slice(0, 10))} a las ${horaRegistro(row)}.`
-                    : `Se completará la hora de emisión de ${filas.length} ${filas.length === 1 ? 'movimiento visible' : 'movimientos visibles'}. Cada uno usará su propia hora de registro. Se conservan las fechas y las horas ya guardadas.`;
-                aviso.hidden = !distinto && !excluidas;
-                aviso.textContent = distinto
-                    ? `La emisión quedará el ${fechaResumen(row.dataset.fechaEmision)} a las ${horaRegistro(row)}. Confirma que esa hora corresponde a la emisión.`
-                    : excluidas === 1
-                        ? 'Se excluye 1 movimiento registrado en otro día. Puedes revisarlo individualmente.'
-                        : `Se excluyen ${excluidas} movimientos registrados en otro día. Puedes revisarlos individualmente.`;
-                confirmar.textContent = distinto ? 'Usar ' + horaRegistro(row) : 'Copiar ' + filas.length + (filas.length === 1 ? ' hora' : ' horas');
+            };
+            const revisar = (filas, individual = false) => {
+                candidatas = filas;
+                esIndividual = individual;
+                incluir.checked = false;
+                error.textContent = '';
+                aviso.hidden = !individual;
+                const otrosDias = filas.filter(otroDia).length;
+                grupos.hidden = individual || !otrosDias;
+                if (individual) {
+                    const row = filas[0];
+                    titulo.textContent = 'El registro es de otro día';
+                    descripcion.textContent = `Movimiento #${row.dataset.horaId}. Se registró el ${fechaResumen(row.dataset.registro.slice(0, 10))} a las ${horaRegistro(row)}.`;
+                    aviso.textContent = `La emisión quedará el ${fechaResumen(row.dataset.fechaEmision)} a las ${horaRegistro(row)}. Confirma que esa hora corresponde a la emisión.`;
+                    confirmar.textContent = 'Usar ' + horaRegistro(row);
+                    confirmar.disabled = false;
+                } else {
+                    titulo.textContent = 'Copiar horas de registro';
+                    descripcion.textContent = 'Cada movimiento usará su propia hora de registro y conservará su fecha de emisión.';
+                    if (otrosDias === filas.length) {
+                        descripcion.textContent += ' Marca la casilla para incluir las filas amarillas.';
+                    }
+                    grupos.querySelector('[data-comb-horas-mismo-dia]').textContent = formatoMovimientos.format(filas.length - otrosDias);
+                    grupos.querySelector('[data-comb-horas-otros-dias]').textContent = formatoMovimientos.format(otrosDias);
+                    actualizarLote();
+                }
                 horasDialog.showModal();
             };
+            incluir.addEventListener('change', actualizarLote);
             rows.forEach(botonHora);
             contarHoras();
             searchInput?.addEventListener('input', contarHoras);
@@ -339,14 +387,13 @@
                 const button = event.target.closest('[data-comb-hora-usar]');
                 if (!button || saving) return;
                 const row = button.closest('[data-combustible-row]');
-                if (otroDia(row)) revisar([row]);
+                if (otroDia(row)) revisar([row], true);
                 else copiar([row], false);
             });
             lote.addEventListener('click', () => {
                 if (saving) return;
                 const visibles = pendientes();
-                const filas = visibles.filter(row => !otroDia(row));
-                if (filas.length) revisar(filas, visibles.length - filas.length);
+                if (visibles.length) revisar(visibles);
             });
             horasDialog.querySelectorAll('[data-comb-horas-cancel]').forEach(button => {
                 button.addEventListener('click', () => { if (!saving) horasDialog.close(); });
@@ -354,7 +401,7 @@
             horasDialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
             horasDialog.querySelector('form').addEventListener('submit', event => {
                 event.preventDefault();
-                if (seleccion.length) copiar(seleccion, otroDia(seleccion[0]));
+                copiar(seleccion(), esIndividual || incluir.checked);
             });
         }
 
@@ -518,6 +565,7 @@
                 placa: clean(cells[7].textContent),
                 dueno: dueno === '—' || dueno === '-' ? '' : dueno,
                 observacion,
+                dateChecks: dateCheckValues(row),
                 numeroMovimientos: 1,
                 // Los enteros conservan los decimales de las columnas MySQL al sumar.
                 saldoAnterior: Math.round(Number(row.dataset.saldoInicial ?? 0) * 1000),
@@ -1182,7 +1230,7 @@
         const libro = utils.book_new();
         const porDuenos = consolidadoDuenos.length > 0;
         const anchos = {
-            'Fecha de emisión': 24, Producto: 36, Clasificación: 36, 'Und.': 10, 'Mov.': 12,
+            'Fecha en observación': 34, 'Fecha de emisión': 24, Producto: 36, Clasificación: 36, 'Und.': 10, 'Mov.': 12,
             Grifo: 32, Dueño: 38, Observación: 60, 'Importe (S/)': 22,
             'Período': 29, Factura: 21, Desde: 26, 'Hasta (excl.)': 26,
             'Total de salidas': 21, 'Diferencia': 18, 'Cantidad neta': 18
@@ -1239,14 +1287,15 @@
         const columnasDetalle = [
             'Fecha de emisión', 'Mov.', 'Tipo', 'Producto', ...(porClasificacion ? ['Clasificación'] : []),
             'Und.', 'Nota', 'Grifo', 'Placa', ...(porDuenos ? ['Dueño'] : []), 'Observación', 'Cantidad', 'Importe (S/)',
-            ...(entreEntradas ? ['Período', 'Cantidad neta'] : [])
+            ...(entreEntradas ? ['Período', 'Cantidad neta'] : []), ...dateCheckHeaders
         ];
         const filas = entreEntradas || grupos.flatMap((grupo) =>
             grupo.movimientos.slice().sort((a, b) => a.id - b.id).map((mov) => ({ mov })));
         const detalle = filas.filter((fila) => fila.mov).map(({ mov, periodo, neto }) => [
             fechaExcel(mov.fechaEmision, mov.emision), mov.id, tipoResumen[mov.tipo], ...etiquetasResumen(mov, porClasificacion),
             mov.nota, mov.grifo, mov.placa, ...(porDuenos ? [mov.dueno || 'Sin dueño'] : []),
-            mov.observacion, ...valoresExcel(mov), ...(entreEntradas ? [periodo, cantidadExcel(neto, true)] : [])
+            mov.observacion, ...valoresExcel(mov), ...(entreEntradas ? [periodo, cantidadExcel(neto, true)] : []),
+            ...mov.dateChecks
         ]);
         agregarHoja('Detalle', columnasDetalle, detalle, true, entreEntradas
             ? 'Cantidad neta por movimiento. Las entradas suman y todas las salidas seleccionadas restan. Las filas sin hora se ordenan por VDC cuando es posible.'
@@ -1786,7 +1835,8 @@
     };
 
     const exportExcel = () => {
-        const payload = getTablePayload();
+        const selectedRows = visibleRows();
+        const payload = getTablePayload(selectedRows);
         if (!payload.body.length) {
             toast('No hay registros visibles para exportar.', 'warning');
             return;
@@ -1797,6 +1847,10 @@
             return;
         }
 
+        if (dateCheckHeaders.length) {
+            payload.head.push(...dateCheckHeaders);
+            selectedRows.forEach((row, i) => payload.body[i].push(...dateCheckValues(row)));
+        }
         const sheetRows = [
             [report.title || 'HISTORIAL DE COMBUSTIBLE'],
             [`Periodo: ${report.period || '-'}`],
@@ -1807,6 +1861,13 @@
         ];
         const ws = window.XLSX.utils.aoa_to_sheet(sheetRows);
         ws['!cols'] = payload.head.map((head) => ({ wch: Math.max(12, Math.min(32, head.length + 8)) }));
+        if (dateCheckHeaders.length) {
+            ws['!cols'][payload.head.length - dateCheckHeaders.length].wch = 34;
+            ws['!autofilter'] = { ref: window.XLSX.utils.encode_range({
+                s: { r: sheetRows.indexOf(payload.head), c: 0 },
+                e: { r: sheetRows.length - 1, c: payload.head.length - 1 }
+            }) };
+        }
         const wb = window.XLSX.utils.book_new();
         window.XLSX.utils.book_append_sheet(wb, ws, 'Historial combustible');
         window.XLSX.writeFile(wb, `${report.fileBase || 'Movimientos_Combustible'}.xlsx`);
