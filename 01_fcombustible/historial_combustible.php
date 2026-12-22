@@ -1655,7 +1655,7 @@ window.eyc_NOTA_PDF_CONFIG = {
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_tanqueada.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_abastecimiento.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/nota_pdf_eyc.js') ?>"></script>
-<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=2&comparar-fechas=2&excel-fechas=1') ?>"></script>
+<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=2&comparar-fechas=2&excel-fechas=2') ?>"></script>
 <script src="<?= eyc_asset('assets/js/sidebar_eyc.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/header_eyc.js') ?>"></script>
 </body>

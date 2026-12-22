@@ -554,6 +554,7 @@
                 tipo,
                 fechaEmision,
                 emision: getCellExportText(cells[12]),
+                registro: getCellExportText(cells[1]),
                 productoId,
                 producto: clean(cells[5].textContent),
                 clasificacion: categoria,
@@ -1230,7 +1231,8 @@
         const libro = utils.book_new();
         const porDuenos = consolidadoDuenos.length > 0;
         const anchos = {
-            'Fecha en observación': 34, 'Fecha de emisión': 24, Producto: 36, Clasificación: 36, 'Und.': 10, 'Mov.': 12,
+            'Fecha en observación': 34, 'Fecha de emisión': 24, 'Fecha y hora de registro': 28,
+            Producto: 36, Clasificación: 36, 'Und.': 10, 'Mov.': 12,
             Grifo: 32, Dueño: 38, Observación: 60, 'Importe (S/)': 22,
             'Período': 29, Factura: 21, Desde: 26, 'Hasta (excl.)': 26,
             'Total de salidas': 21, 'Diferencia': 18, 'Cantidad neta': 18
@@ -1265,6 +1267,12 @@
             const formato = entreEntradas && emision && !hora ? 'dd/mm/yyyy" Sin hora"' : 'dd/mm/yyyy';
             return { t: 'd', v: new Date(`${iso}T${hora || '00:00'}`), z: hora ? 'dd/mm/yyyy hh:mm' : formato };
         };
+        const registroExcel = (registro) => {
+            const partes = /^(\d{2})\/(\d{2})\/(\d{4}) \d{2}:\d{2}$/.exec(registro);
+            if (!partes) return registro;
+            const [, dia, mes, anio] = partes;
+            return fechaExcel([anio, mes, dia].join('-'), registro);
+        };
         const cantidadExcel = (cantidad, conSigno = false) => ({
             t: 'n', v: cantidad / 1000, z: conSigno ? '"+ "#,##0.000;[Red]"- "#,##0.000;0.000' : '#,##0.000'
         });
@@ -1285,14 +1293,16 @@
 
         // Una fila por movimiento para poder filtrar y sumar sin duplicar subtotales.
         const columnasDetalle = [
-            'Fecha de emisión', 'Mov.', 'Tipo', 'Producto', ...(porClasificacion ? ['Clasificación'] : []),
+            'Fecha de emisión', 'Fecha y hora de registro', 'Mov.', 'Tipo', 'Producto',
+            ...(porClasificacion ? ['Clasificación'] : []),
             'Und.', 'Nota', 'Grifo', 'Placa', ...(porDuenos ? ['Dueño'] : []), 'Observación', 'Cantidad', 'Importe (S/)',
             ...(entreEntradas ? ['Período', 'Cantidad neta'] : []), ...dateCheckHeaders
         ];
         const filas = entreEntradas || grupos.flatMap((grupo) =>
             grupo.movimientos.slice().sort((a, b) => a.id - b.id).map((mov) => ({ mov })));
         const detalle = filas.filter((fila) => fila.mov).map(({ mov, periodo, neto }) => [
-            fechaExcel(mov.fechaEmision, mov.emision), mov.id, tipoResumen[mov.tipo], ...etiquetasResumen(mov, porClasificacion),
+            fechaExcel(mov.fechaEmision, mov.emision), registroExcel(mov.registro),
+            mov.id, tipoResumen[mov.tipo], ...etiquetasResumen(mov, porClasificacion),
             mov.nota, mov.grifo, mov.placa, ...(porDuenos ? [mov.dueno || 'Sin dueño'] : []),
             mov.observacion, ...valoresExcel(mov), ...(entreEntradas ? [periodo, cantidadExcel(neto, true)] : []),
             ...mov.dateChecks
