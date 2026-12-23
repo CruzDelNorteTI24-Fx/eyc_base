@@ -893,7 +893,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                 </button>
             </div>
             <div class="comb-kardex-actions" role="group" aria-label="Saldos por emisión">
-                <button type="button" class="stock-btn stock-btn--soft" data-comb-resumen-open="vdc" aria-haspopup="dialog">
+                <button type="button" class="stock-btn stock-btn--soft" data-comb-resumen-open="resumen" aria-haspopup="dialog">
                     <i class="bi bi-calendar2-week" aria-hidden="true"></i> Saldos por emisión
                 </button>
                 <button type="button" class="stock-btn stock-btn--soft" data-comb-resumen-open="operativo" aria-haspopup="dialog">
@@ -1323,9 +1323,9 @@ require_once __DIR__ . '/../layout/content_eyc.php';
             <legend>Clasificación</legend>
             <div class="comb-resumen-clasificaciones__opciones" data-comb-resumen-clasificaciones-opciones></div>
         </fieldset>
-        <label class="stock-check">
-            <input type="checkbox" data-comb-resumen-orden-vdc autocomplete="off">
-            <span data-comb-saldos-label>Mostrar saldos entre entradas por hora y VDC</span>
+        <label class="stock-check" hidden>
+            <input type="checkbox" data-comb-mostrar-saldos autocomplete="off">
+            <span>Mostrar saldos entre entradas</span>
         </label>
     </div>
     <div class="comb-kardex-criterio" data-comb-criterio hidden>
@@ -1673,7 +1673,7 @@ window.eyc_NOTA_PDF_CONFIG = {
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_tanqueada.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_abastecimiento.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/nota_pdf_eyc.js') ?>"></script>
-<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=2&comparar-fechas=2&excel-fechas=2&kardex=2') ?>"></script>
+<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=2&comparar-fechas=2&excel-fechas=2&kardex=3') ?>"></script>
 <script src="<?= eyc_asset('assets/js/sidebar_eyc.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/header_eyc.js') ?>"></script>
 </body>

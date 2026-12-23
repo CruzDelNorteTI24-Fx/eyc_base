@@ -528,7 +528,6 @@
         ? `Saldo anterior al ${fechaResumen(report.desdeEmision)} según la fecha de emisión o, si falta, la de registro.`
         : 'Sin fecha inicial de emisión, cada producto y grifo parte de 0.000.';
     const notaSaldo = `${notaApertura} Al saldo inicial se suman las entradas y se restan las salidas visibles con fecha de emisión.`;
-    const notaVdcPdf = 'Sin hora, el orden por VDC es aproximado.';
     const textoMovimientos = (cantidad) => `${formatoMovimientos.format(cantidad)} ${cantidad === 1 ? 'movimiento' : 'movimientos'}`;
     const totalesResumen = (grupo, formatoMonto = formatoImporte) => [
         formatoCantidad.format(grupo.cantidad / 1000),
@@ -813,10 +812,6 @@
     };
 
     const modosKardex = {
-        vdc: {
-            titulo: 'Kardex cronológico VDC',
-            orden: 'Día y hora de emisión. Si falta la hora, el VDC orienta la ubicación dentro del día.'
-        },
         operativo: {
             titulo: 'Kardex operativo',
             orden: 'Primero el día de emisión. Dentro del día, fecha y hora de registro. El número de movimiento resuelve empates.'
@@ -834,35 +829,7 @@
     };
 
     const patronVdc = /(?<![\p{L}\p{N}_])VDC-([0-9]+)(?![\p{L}\p{N}_])/iu;
-    const compararVdc = new Intl.Collator('es-PE', { numeric: true }).compare;
     const horaEmision = (mov) => mov.emision.split(' ')[1] || '';
-
-    const ordenarDiaPorHoraVdc = (movimientos) => {
-        const filas = movimientos.map((mov) => ({
-            mov, hora: horaEmision(mov), vdc: mov.observacion.match(patronVdc)?.[1] || ''
-        }));
-        const conHora = filas.filter((fila) => fila.hora).sort((a, b) =>
-            a.hora.localeCompare(b.hora) || compararVdc(a.vdc, b.vdc) || a.mov.id - b.mov.id);
-        conHora.forEach((fila, indice) => { fila.indice = indice; });
-        const conVdc = filas.filter((fila) => fila.vdc).sort((a, b) =>
-            compararVdc(a.vdc, b.vdc) || Number(!a.hora) - Number(!b.hora) || a.mov.id - b.mov.id);
-
-        // Al recorrer los VDC, avanzamos por las horas reales sin retroceder si un código está fuera de secuencia.
-        // Un VDC sin hora sigue al último código menor o igual ya ubicado, sin asignarle una hora ficticia.
-        const orden = [];
-        let siguiente = 0;
-        while (siguiente < conHora.length && !conHora[siguiente].vdc) orden.push(conHora[siguiente++].mov);
-        for (const fila of conVdc) {
-            if (!fila.hora) {
-                orden.push(fila.mov);
-                continue;
-            }
-            while (siguiente <= fila.indice) orden.push(conHora[siguiente++].mov);
-        }
-        while (siguiente < conHora.length) orden.push(conHora[siguiente++].mov);
-        const sinReferencia = filas.filter((fila) => !fila.hora && !fila.vdc).map((fila) => fila.mov);
-        return orden.concat(sinReferencia.sort((a, b) => a.id - b.id));
-    };
 
     const etiquetaSalida = (clase) => `Salidas [${clase}]`;
     // El DATETIME original conserva los segundos y evita interpretar la fecha en el huso del navegador.
@@ -894,8 +861,7 @@
         for (const [bloque, movimientos] of bloques) {
             // Las filas sin emisión quedan fuera del acumulado en las tres vistas.
             if (!bloque) cerrarPendientes();
-            const ordenados = modo === 'vdc' ? ordenarDiaPorHoraVdc(movimientos) : movimientos.sort(compararRegistro);
-            for (const mov of ordenados) {
+            for (const mov of movimientos.sort(compararRegistro)) {
                 const fecha = mov.fechaEmision;
                 const clave = JSON.stringify([mov.productoId, mov.unidad, mov.grifoId || mov.grifo]);
                 const entrada = mov.tipo === 'ENTRADA';
@@ -966,7 +932,7 @@
         const altoCabecera = 6;
         const altoCierre = periodo.saldoInicial === null ? 9 : 14;
         return [{
-            content: '', colSpan: modo === 'vdc' ? 11 : 12, periodo, titulo, producto, altoTitulo, clases, altoCabecera, altoFila, altoCierre,
+            content: '', colSpan: 12, periodo, titulo, producto, altoTitulo, clases, altoCabecera, altoFila, altoCierre,
             styles: { minCellHeight: altoTitulo + altoCabecera + filas * altoFila + altoCierre, cellPadding: 0 }
         }];
     };
@@ -1070,7 +1036,7 @@
 
     const exportResumenPdf = async (grupos, secciones, contexto) => {
         const { modo } = contexto;
-        const conRegistro = modo !== 'vdc';
+        const conRegistro = Boolean(contexto.entreEntradas);
         const kardex = modosKardex[modo];
         const doc = await window.eycPDF.createDocument({
             orientation: 'landscape',
@@ -1187,8 +1153,7 @@
                 if (contexto.entreEntradas) {
                     doc.setFont('helvetica', 'normal');
                     doc.setFontSize(8);
-                    const orden = conRegistro ? kardex.orden : notaVdcPdf;
-                    const lineas = doc.splitTextToSize(`${notaApertura} Solo se acumulan movimientos visibles con emisión. ${orden}`, width);
+                    const lineas = doc.splitTextToSize(`${notaApertura} Solo se acumulan movimientos visibles con emisión. ${kardex.orden}`, width);
                     doc.text(lineas, left, inicioDetalle);
                     inicioDetalle += 4 * lineas.length;
                 }
@@ -1274,7 +1239,7 @@
         const libro = utils.book_new();
         const porDuenos = consolidadoDuenos.length > 0;
         const kardex = modosKardex[modo];
-        const titulo = modo === 'vdc' ? 'Combustible por fecha de emisión' : `Saldos por emisión · ${kardex.titulo}`;
+        const titulo = entreEntradas ? `Saldos por emisión · ${kardex.titulo}` : 'Combustible por fecha de emisión';
         const anchos = {
             'Fecha en observación': 34, 'Fecha de emisión': 24, 'Fecha y hora de registro': 28,
             Producto: 36, Clasificación: 36, 'Und.': 10, 'Mov.': 12,
@@ -1352,9 +1317,8 @@
             mov.observacion, ...valoresExcel(mov), ...(entreEntradas ? [periodo, cantidadExcel(neto, true)] : []),
             ...mov.dateChecks
         ]);
-        const orden = modo === 'vdc' ? 'Las filas sin hora se ordenan por VDC cuando es posible.' : kardex.orden;
         agregarHoja('Detalle', columnasDetalle, detalle, true, entreEntradas
-            ? `Cantidad neta por movimiento. Las entradas suman y todas las salidas seleccionadas restan. ${orden}`
+            ? `Cantidad neta por movimiento. Las entradas suman y todas las salidas seleccionadas restan. ${kardex.orden}`
             : '');
 
         if (entreEntradas) {
@@ -1445,10 +1409,8 @@
         agregar(movimiento, 'strong', `${tipoResumen[mov.tipo]} #${mov.id}`, entrada ? 'es-entrada' : 'es-salida');
         agregar(movimiento, 'small', mov.nota);
         const ref = fila.insertCell();
-        if (modo !== 'vdc') {
-            const otraFecha = porRegistro ? (mov.fechaEmision ? fechaLimite(mov) : 'Sin emisión') : mov.registro;
-            agregar(ref, 'small', `${porRegistro ? 'Emisión' : 'Registro'} · ${otraFecha}`);
-        }
+        const otraFecha = porRegistro ? (mov.fechaEmision ? fechaLimite(mov) : 'Sin emisión') : mov.registro;
+        agregar(ref, 'small', `${porRegistro ? 'Emisión' : 'Registro'} · ${otraFecha}`);
         if (variasCuentas) agregar(ref, 'small', `${mov.producto} · ${mov.grifo} · ${mov.unidad}`);
         if (mov.placa && !['-', '—'].includes(mov.placa)) agregar(ref, 'strong', mov.placa + ' · ');
         if (mov.factura) {
@@ -1518,11 +1480,8 @@
         const titulo = dialog.querySelector('#combResumenTitle');
         const tituloOriginal = titulo.textContent;
         const criterio = dialog.querySelector('[data-comb-criterio]');
-        const etiquetaSaldos = dialog.querySelector('[data-comb-saldos-label]');
-        const etiquetaOriginal = etiquetaSaldos.textContent;
         let botonActivo;
         let modo;
-        let vdcMarcado = false;
         const tipo = dialog.querySelector('[data-comb-resumen-tipo]');
         const producto = dialog.querySelector('[data-comb-resumen-producto]');
         const filtroClasificacion = dialog.querySelector('[data-comb-resumen-clasificaciones]');
@@ -1530,7 +1489,7 @@
         const columnasClasificacion = dialog.querySelectorAll('[data-comb-resumen-clasificacion-col]');
         const pdf = dialog.querySelector('[data-comb-resumen-pdf]');
         const excel = dialog.querySelector('[data-comb-resumen-excel]');
-        const mostrarSaldos = dialog.querySelector('[data-comb-resumen-orden-vdc]');
+        const mostrarSaldos = dialog.querySelector('[data-comb-mostrar-saldos]');
         const totalesSaldos = dialog.querySelector('[data-comb-kardex-totales]');
         const panelSaldos = dialog.querySelector('[data-comb-resumen-saldos]');
         const tablaSaldos = panelSaldos.querySelector('tbody');
@@ -1732,18 +1691,20 @@
             botonActivo = boton;
             modo = boton.dataset.combResumenOpen;
             const kardex = modosKardex[modo];
-            titulo.textContent = modo === 'vdc' ? tituloOriginal : `Saldos por emisión · ${kardex.titulo}`;
-            mostrarSaldos.checked = modo !== 'vdc' || vdcMarcado;
-            etiquetaSaldos.textContent = modo === 'vdc' ? etiquetaOriginal : 'Mostrar saldos entre entradas';
-            panelSaldos.querySelector('[data-comb-kardex-titulo]').textContent = kardex.titulo;
-            columnasSaldos[0].textContent = modo === 'registro' ? 'Registro' : 'Emisión';
-            criterio.querySelector('details').open = false;
-            criterio.querySelector('[data-comb-orden]').textContent = kardex.orden;
+            titulo.textContent = kardex ? `Saldos por emisión · ${kardex.titulo}` : tituloOriginal;
+            mostrarSaldos.closest('label').hidden = !kardex;
+            mostrarSaldos.checked = Boolean(kardex);
+            if (kardex) {
+                panelSaldos.querySelector('[data-comb-kardex-titulo]').textContent = kardex.titulo;
+                columnasSaldos[0].textContent = modo === 'registro' ? 'Registro' : 'Emisión';
+                criterio.querySelector('details').open = false;
+                criterio.querySelector('[data-comb-orden]').textContent = kardex.orden;
+            }
             const [emision, ...otros] = reportFilters();
             criterio.querySelector('[data-comb-rangos]').textContent = [report.period, emision].filter(Boolean).join(' · ');
             criterio.querySelector('[data-comb-filtros]').textContent = [...otros, searchInput?.value.trim()].filter(Boolean).join(' · ');
             criterio.querySelector('[data-comb-apertura]').textContent =
-                `${notaApertura} Los tres kardex usan la misma apertura por producto, unidad y grifo. Solo se acumulan los movimientos visibles con fecha de emisión.`;
+                `${notaApertura} Ambos kardex usan la misma apertura por producto, unidad y grifo. Solo se acumulan los movimientos visibles con fecha de emisión.`;
             panelDuenos.hidden = !showOwners?.checked;
             const visibles = movimientosResumen(!panelDuenos.hidden);
             // Al comparar órdenes, conservar los filtros solo si sigue visible el mismo historial.
@@ -1809,7 +1770,6 @@
         producto.addEventListener('change', render);
         opcionesClasificacion.addEventListener('change', render);
         mostrarSaldos.addEventListener('change', () => {
-            if (modo === 'vdc') vdcMarcado = mostrarSaldos.checked;
             prepararPaneles();
             renderSaldos();
         });
@@ -1834,8 +1794,7 @@
             try {
                 const generar = esExcel ? exportResumenExcel : exportResumenPdf;
                 await generar(grupos, secciones, {
-                    modo: entreEntradas ? modo : 'vdc',
-                    filtros, alcance, porClasificacion, consolidadoDuenos, entreEntradas
+                    modo, filtros, alcance, porClasificacion, consolidadoDuenos, entreEntradas
                 });
             } catch (exception) {
                 console.error(exception);
