@@ -866,7 +866,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/footer_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/content_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/inventario_stock_eyc.css') ?>">
-    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3&horas-registro=2&comparar-fechas=2&kardex=2') ?>">
+    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3&horas-registro=2&comparar-fechas=2&kardex=4') ?>">
 </head>
 <body>
 <?php eyc_render_sidebar(); ?>
@@ -982,7 +982,9 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                 <select name="producto">
                     <option value="TODOS">TODOS</option>
                     <?php foreach ($productos as $p): ?>
-                        <option value="<?= (int)$p['clm_alm_producto_id'] ?>" <?= $producto !== 'TODOS' && (int)$producto === (int)$p['clm_alm_producto_id'] ? 'selected' : '' ?>>
+                        <option value="<?= (int)$p['clm_alm_producto_id'] ?>"
+                                data-comb-codigo="<?= comb_h(trim((string)($p['clm_alm_producto_codigo'] ?? ''))) ?>"
+                                <?= $producto !== 'TODOS' && (int)$producto === (int)$p['clm_alm_producto_id'] ? 'selected' : '' ?>>
                             <?= comb_h(($p['clm_alm_producto_codigo'] ?? '') . ' - ' . ($p['clm_alm_producto_NOMBRE'] ?? '')) ?>
                         </option>
                     <?php endforeach; ?>
@@ -1638,6 +1640,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
 <script>
 window.eyc_COMBUSTIBLE_REPORT = {
     desdeEmision: <?= json_encode($desdeEmision) ?>,
+    hastaHoy: <?= json_encode(($hasta === '' || $hasta === $today) && ($hastaEmision === '' || $hastaEmision === $today)) ?>,
     title: 'HISTORIAL DE COMBUSTIBLE',
     includeDateChecks: <?= json_encode($canAddEmision) ?>,
     subtitle: 'Movimientos operativos por grifo',
@@ -1666,7 +1669,7 @@ window.eyc_NOTA_PDF_CONFIG = {
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_tanqueada.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_abastecimiento.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/nota_pdf_eyc.js') ?>"></script>
-<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=2&comparar-fechas=2&excel-fechas=2&kardex=4') ?>"></script>
+<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=2&comparar-fechas=2&excel-fechas=2&kardex=7') ?>"></script>
 <script src="<?= eyc_asset('assets/js/sidebar_eyc.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/header_eyc.js') ?>"></script>
 </body>

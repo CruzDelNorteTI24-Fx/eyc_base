@@ -517,6 +517,49 @@
         ['Entrada', verdePdf], ['Salida', rojoPdf], ['CORRECTO', verdePdf], ['DEVOLUCIÓN', rojoPdf]
     ]);
     const patronObservacionPdf = /((?<![\p{L}\p{N}_])(?:DEVOLUCI[OÓ]N|VDC-[0-9]+)(?![\p{L}\p{N}_]))/iu;
+    // El catálogo completo mantiene la misma identidad en ambos kardex, incluso al filtrar.
+    const coloresProducto = new Map();
+    const prepararColoresProducto = () => {
+        const fijos = new Map([
+            ['CM0190', ['Diésel', [47, 143, 205]]],
+            ['CM0380', ['Merma', [213, 144, 28]]],
+            ['CM0381', ['Urea', [146, 103, 202]]]
+        ]);
+        const opciones = Array.from(document.querySelectorAll('option[data-comb-codigo]'))
+            .sort((a, b) => Number(a.value) - Number(b.value));
+        // Reservamos los tres tonos fijos y dividimos el mayor espacio libre para cada color nuevo.
+        const primeros = [171, 330, 82];
+        const tonos = [38, 204, 267, ...primeros].sort((a, b) => a - b);
+        tonos.push(tonos[0] + 360);
+        const siguienteTono = () => {
+            if (primeros.length) return primeros.shift();
+            let fin = 1;
+            for (let i = 2; i < tonos.length; i++) {
+                if (tonos[i] - tonos[i - 1] > tonos[fin] - tonos[fin - 1]) fin = i;
+            }
+            const tono = (tonos[fin - 1] + tonos[fin]) / 2;
+            tonos.splice(fin, 0, tono);
+            return tono;
+        };
+        for (const opcion of opciones) {
+            const codigo = opcion.dataset.combCodigo.toUpperCase();
+            let [nombre, acento] = fijos.get(codigo) || [codigo || `Producto #${opcion.value}`];
+            if (!acento) {
+                const tono = siguienteTono();
+                acento = [0, 120, 240].map(fase => Math.round(118 + 82 * Math.cos((tono - fase) * Math.PI / 180)));
+            }
+            const fondo = acento.map(canal => Math.round(255 + (canal - 255) * .15));
+            coloresProducto.set(opcion.value, { nombre, fondo });
+        }
+    };
+    const colorProducto = mov => coloresProducto.get(mov.productoId) || {
+        nombre: mov.producto, fondo: [232, 238, 244]
+    };
+    const marcarProducto = (nodo, mov) => {
+        const { fondo } = colorProducto(mov);
+        nodo.style.setProperty('--comb-fondo', `rgb(${fondo})`);
+    };
+
     const unidadesGalon = new Set(['gln', 'gal', 'galon', 'galones']);
     const formatoCantidad = new Intl.NumberFormat('es-PE', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
     const formatoImporte = new Intl.NumberFormat('es-PE', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
@@ -897,17 +940,40 @@
         return filas;
     };
 
+    // En pantalla y PDF el cierre acompaña al último movimiento de su cuenta.
+    // Excel conserva los períodos en el orden de sus cortes y la siguiente entrada como límite.
+    function* filasKardex(filas) {
+        const porUltimoMovimiento = new Map();
+        const etiquetaFinal = report.hastaHoy ? 'Hasta hoy' : 'Hasta el corte';
+        for (const { cierre, siguiente } of filas) {
+            if (!cierre) continue;
+            const { movimientos, saldoInicial } = cierre;
+            const ultimo = movimientos[movimientos.length - 1];
+            const marcaFin = !siguiente && saldoInicial !== null ? etiquetaFinal : '';
+            porUltimoMovimiento.set(ultimo, { cierre, marcaFin });
+        }
+        for (const fila of filas) {
+            if (!fila.mov) continue;
+            yield fila;
+            const fin = porUltimoMovimiento.get(fila.mov);
+            if (fin) yield fin;
+        }
+    }
+
+    const tituloCierre = (referencia, titulo, marcaFin) =>
+        [colorProducto(referencia).nombre, titulo, marcaFin].filter(Boolean).join(' · ');
+
     const fechaLimite = (mov) => mov.emision + (horaEmision(mov) ? '' : ' sin hora');
 
     // Una sola fila indivisible mantiene juntos el desglose y la diferencia, incluso al cambiar de página.
-    const bloquePeriodoPdf = (doc, ancho, periodo, modo) => {
+    const bloquePeriodoPdf = (doc, ancho, periodo, modo, marcaFin) => {
         const { inicio, nombre, referencia, porClase } = periodo;
         const factura = inicio?.factura ? `Factura ${inicio.factura}` : 'Sin factura identificada';
         const fecha = inicio && (modo === 'registro' ? inicio.registro : fechaLimite(inicio));
         const encabezado = inicio ? `Cierre de la entrada #${inicio.id}   ·   ${fecha}     |     ${factura}` : nombre;
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
-        const titulo = doc.splitTextToSize(encabezado, ancho * .56 - 6);
+        const titulo = doc.splitTextToSize(tituloCierre(referencia, encabezado, marcaFin), ancho * .56 - 6);
         const producto = doc.splitTextToSize(`${referencia.producto}   ·   ${referencia.grifo}`, ancho * .44 - 6);
         const altoTitulo = 4 + Math.max(titulo.length, producto.length) * 3.4;
         const clases = [...porClase.keys()].sort((a, b) => a.localeCompare(b, 'es-PE'));
@@ -954,7 +1020,7 @@
         const maxMov = Math.max(entradas.numeroMovimientos, salidas.numeroMovimientos);
         const finMov = colMov + doc.getTextWidth(formatoMovimientos.format(maxMov)) / 2;
 
-        doc.setFillColor(224, 235, 245);
+        doc.setFillColor(...colorProducto(referencia).fondo);
         doc.rect(x, y, ancho, altoTitulo, 'F');
         titulo.forEach((linea, i) => texto(linea, x + 3, y + 3.7 + i * 3.4, 8, tinta, 'left', true));
         producto.forEach((linea, i) => texto(linea, fin - 3, y + 3.7 + i * 3.4, 8, tinta, 'right', true));
@@ -1078,7 +1144,11 @@
                     },
                     didParseCell: (data) => {
                         if (data.section !== 'body') return;
-                        const estilo = estilosResumen[filasResumen[data.row.index].clase];
+                        const { clase, grupo } = filasResumen[data.row.index];
+                        const estilo = estilosResumen[clase];
+                        if (clase === 'diario' && data.column.index === 2) {
+                            data.cell.styles.fillColor = colorProducto(grupo).fondo;
+                        }
                         if (estilo) Object.assign(data.cell.styles, estilo);
                         if (data.column.index === 1 || (contexto.porClasificacion && data.column.index === 3)) {
                             resaltarEtiquetaPdf(data.cell);
@@ -1097,14 +1167,15 @@
                     const sinHora = mov.fechaEmision && !horaEmision(mov);
                     detalle.push([
                         ...fechasDetalle(sinHora ? { content: `${fecha}\nSin hora`, styles: { textColor: [137, 60, 18] } } : fecha, mov.registro),
-                        mov.id, tipoResumen[mov.tipo], mov.producto, mov.unidad, mov.nota,
+                        mov.id, tipoResumen[mov.tipo], { content: mov.producto, colorProducto: colorProducto(mov) },
+                        mov.unidad, mov.nota,
                         mov.grifo, mov.placa, observacionResumenPdf(mov.observacion),
                         ...totalesResumen(mov, formatoSoles)
                     ]);
                 };
-                for (const { mov, cierre } of contexto.entreEntradas) {
+                for (const { mov, cierre, marcaFin } of filasKardex(contexto.entreEntradas)) {
                     if (mov) agregarMovimiento(mov);
-                    else detalle.push(bloquePeriodoPdf(doc, width, cierre, modo));
+                    else detalle.push(bloquePeriodoPdf(doc, width, cierre, modo, marcaFin));
                 }
                 doc.addPage();
                 titulo('Movimientos y saldos entre entradas', 36);
@@ -1125,6 +1196,22 @@
                     styles: { ...layout.styles, fontSize: 7, cellPadding: 1.1 },
                     columnStyles: Object.fromEntries(anchosDetalle.map((cellWidth, column) =>
                         [column, { cellWidth, ...(column >= anchosDetalle.length - 2 ? { halign: 'right' } : {}) }])),
+                    // AutoTable comprueba la celda más alta para decidir si debe cambiar de página.
+                    // Reservar el cierre al paginar y devolver a la fila su altura real al dibujarla.
+                    willDrawPage: ({ table, pageNumber }) => {
+                        if (pageNumber !== 1) return;
+                        const { top, bottom } = table.settings.margin;
+                        const disponible = doc.internal.pageSize.getHeight() - top - bottom - table.getHeadHeight(table.columns);
+                        table.body.forEach((fila, i) => {
+                            if (!fila.raw[0].periodo) return;
+                            const anterior = table.body[i - 1];
+                            const alto = anterior.height + fila.height;
+                            if (alto <= disponible) anterior.cells[0].height = alto;
+                        });
+                    },
+                    willDrawCell: ({ cell, column, row, section }) => {
+                        if (section === 'body' && column.index === 0) cell.height = row.height;
+                    },
                     didParseCell: (data) => {
                         if (data.section !== 'body') return;
                         const { cell, column } = data;
@@ -1132,6 +1219,7 @@
                             cell.styles.cellPadding = { top: 1.1 + espacioEntrada, bottom: 1.1, left: 1.1, right: 1.1 };
                             cell.styles.fillColor = [239, 248, 244];
                         }
+                        if (cell.raw.colorProducto) cell.styles.fillColor = cell.raw.colorProducto.fondo;
                         if (column.index === colTipo) resaltarEtiquetaPdf(cell);
                         if (!cell.raw.palabras) return;
                         cell.styles.overflow = (_text, ancho) => {
@@ -1331,6 +1419,7 @@
         const { referencia, inicial, entradas, salidas, final } = cuenta;
         const bloque = agregar(destino, 'div', '', 'comb-kardex-cuenta');
         const producto = agregar(bloque, 'div', referencia.producto);
+        marcarProducto(producto, referencia);
         agregar(producto, 'small', referencia.grifo);
         for (const [titulo, valor, clase] of [
             ['Saldo inicial', inicial, ''], ['Entradas', entradas, 'es-entrada'],
@@ -1344,6 +1433,7 @@
     const mostrarMovimiento = (fila, mov, saldo, variasCuentas, modo) => {
         const entrada = mov.tipo === 'ENTRADA';
         fila.className = entrada ? 'comb-kardex-entrada' : 'comb-kardex-salida';
+        marcarProducto(fila, mov);
         const porRegistro = modo === 'registro';
         const [diaRegistro, horaRegistro] = mov.registro.split(' ');
         const fecha = agregar(fila, 'td', porRegistro ? diaRegistro : fechaResumen(mov.fechaEmision));
@@ -1357,7 +1447,7 @@
         const ref = fila.insertCell();
         const otraFecha = porRegistro ? (mov.fechaEmision ? fechaLimite(mov) : 'Sin emisión') : mov.registro;
         agregar(ref, 'small', `${porRegistro ? 'Emisión' : 'Registro'} · ${otraFecha}`);
-        if (variasCuentas) agregar(ref, 'small', `${mov.producto} · ${mov.grifo} · ${mov.unidad}`);
+        if (variasCuentas) agregar(ref, 'small', `${mov.producto} · ${mov.grifo} · ${mov.unidad}`, 'comb-kardex-producto');
         if (mov.placa && !['-', '—'].includes(mov.placa)) agregar(ref, 'strong', mov.placa + ' · ');
         if (mov.factura) {
             agregar(ref, 'strong', mov.factura);
@@ -1423,6 +1513,7 @@
         const dialog = document.querySelector('[data-comb-resumen]');
         const botones = document.querySelectorAll('[data-comb-resumen-open]');
         if (!dialog || !botones.length) return;
+        prepararColoresProducto();
         const titulo = dialog.querySelector('#combResumenTitle');
         const criterio = dialog.querySelector('[data-comb-criterio]');
         let botonActivo;
@@ -1519,7 +1610,7 @@
             for (const cuenta of ordenadas) mostrarTotalesKardex(totalesSaldos, cuenta);
 
             const filas = document.createDocumentFragment();
-            for (const { mov, neto, cierre } of entreEntradas) {
+            for (const { mov, neto, cierre, marcaFin } of filasKardex(entreEntradas)) {
                 const periodo = porMovimiento.get(mov || cierre.referencia);
                 const fila = agregar(filas, 'tr', '');
                 periodo.filas.push(fila);
@@ -1537,7 +1628,8 @@
                     ? `Cierre de la entrada #${inicio.id}${inicio.factura ? ' · ' + inicio.factura : ''}`
                     : nombre;
                 const resumen = agregar(detalle, 'summary', '');
-                const etiqueta = agregar(resumen, 'strong', titulo);
+                marcarProducto(resumen, referencia);
+                const etiqueta = agregar(resumen, 'strong', tituloCierre(referencia, titulo, marcaFin));
                 if (cuentas.size > 1 || saldoFinal === null) {
                     agregar(etiqueta, 'small', `${referencia.producto} · ${referencia.grifo}`);
                 }
@@ -1593,6 +1685,7 @@
                         .forEach((texto, index) => {
                             const cell = fila.insertCell();
                             cell.textContent = texto;
+                            if (clase === 'diario' && index === 1) marcarProducto(cell, grupo);
                             if (index >= numeroColumnas - 3) cell.className = 'stock-num';
                         });
                 });

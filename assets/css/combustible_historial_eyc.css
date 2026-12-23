@@ -635,7 +635,7 @@ body:has(.comb-resumen-dialog[open]) {
 
 /* El hover de la tabla de inventario no debe repintar las filas del resumen. */
 .comb-resumen-lateral .comb-resumen-wrap .stock-table td {
-    background: white;
+    background: var(--comb-fondo, white);
 }
 
 .comb-resumen-grid .stock-num {
@@ -782,6 +782,11 @@ body:has(.comb-resumen-dialog[open]) {
 }
 
 .comb-kardex-cuenta > div:first-child {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    background: var(--comb-fondo);
     text-align: left;
     padding-left: 14px;
     color: #153954;
@@ -854,6 +859,16 @@ body:has(.comb-resumen-dialog[open]) {
     background: #eff9f5;
 }
 
+.comb-kardex .comb-kardex-producto {
+    width: fit-content;
+    margin-block: 2px;
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: var(--comb-fondo);
+    color: #193950;
+    font-weight: 650;
+}
+
 .comb-kardex > tbody > tr > td:nth-child(6) {
     background: #eff5fa;
     font-weight: 800;
@@ -901,8 +916,8 @@ body:has(.comb-resumen-dialog[open]) {
     border-bottom: 1px solid #d6e2ef;
 }
 
-.comb-kardex .comb-periodo-detalle > summary {
-    background: #e7f0f8;
+.comb-kardex details.comb-periodo-detalle > summary {
+    background: var(--comb-fondo);
     border-radius: 0;
     padding: 9px 12px;
     font-size: .81rem;
@@ -1015,7 +1030,8 @@ body:has(.comb-resumen-dialog[open]) {
 
     .comb-kardex-cuenta > div:first-child {
         grid-column: 1 / -1;
-        display: flex;
+        flex-direction: row;
+        justify-content: flex-start;
         flex-wrap: wrap;
         gap: 4px 12px;
     }
@@ -1108,7 +1124,7 @@ body:has(.comb-resumen-dialog[open]) {
         min-width: 0;
     }
 
-    .comb-kardex .comb-periodo-detalle > summary {
+    .comb-kardex details.comb-periodo-detalle > summary {
         font-size: .76rem;
         padding: 9px 7px;
     }
