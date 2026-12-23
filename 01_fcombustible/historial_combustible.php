@@ -866,7 +866,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/footer_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/content_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/inventario_stock_eyc.css') ?>">
-    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3&horas-registro=2&comparar-fechas=2&kardex=4') ?>">
+    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3&horas-registro=2&comparar-fechas=2&kardex=5') ?>">
 </head>
 <body>
 <?php eyc_render_sidebar(); ?>
@@ -890,14 +890,6 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                 </button>
                 <button type="button" class="stock-btn stock-btn--soft" data-combustible-export-excel>
                     <i class="bi bi-file-earmark-excel"></i> Excel
-                </button>
-            </div>
-            <div class="comb-kardex-actions" role="group" aria-label="Saldos por emisión">
-                <button type="button" class="stock-btn stock-btn--soft" data-comb-resumen-open="operativo" aria-haspopup="dialog">
-                    <i class="bi bi-list-ol" aria-hidden="true"></i> Saldos por Emisión (Kardex operativo)
-                </button>
-                <button type="button" class="stock-btn stock-btn--soft" data-comb-resumen-open="registro" aria-haspopup="dialog">
-                    <i class="bi bi-clock-history" aria-hidden="true"></i> Saldos por Emisión (Kardex de registro)
                 </button>
             </div>
         </section>
@@ -1025,6 +1017,23 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                 <a class="stock-btn stock-btn--soft" href="historial_combustible.php"><i class="bi bi-x-circle"></i> Limpiar</a>
             </div>
         </form>
+
+        <section class="comb-kardex-actions" aria-labelledby="combSaldosTitulo">
+            <div>
+                <h2 id="combSaldosTitulo">Saldos por emisión</h2>
+                <small>Con los filtros del historial</small>
+            </div>
+            <button type="button" class="comb-kardex-btn" data-comb-resumen-open="operativo" aria-haspopup="dialog" aria-controls="combResumen">
+                <i class="bi bi-list-ol" aria-hidden="true"></i>
+                <span><strong>Kardex operativo</strong><small>Día de emisión y orden de registro</small></span>
+                <i class="bi bi-chevron-right" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="comb-kardex-btn" data-comb-resumen-open="registro" aria-haspopup="dialog" aria-controls="combResumen">
+                <i class="bi bi-clock-history" aria-hidden="true"></i>
+                <span><strong>Kardex de registro</strong><small>Fecha y hora de registro en el sistema</small></span>
+                <i class="bi bi-chevron-right" aria-hidden="true"></i>
+            </button>
+        </section>
 
         <section class="stock-table-card comb-table-card">
             <header class="stock-table-head">
@@ -1289,7 +1298,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
 </dialog>
 <?php endif; ?>
 
-<dialog class="comb-emision-dialog comb-resumen-dialog" data-comb-resumen aria-labelledby="combResumenTitle">
+<dialog id="combResumen" class="comb-emision-dialog comb-resumen-dialog" data-comb-resumen aria-labelledby="combResumenTitle">
     <header class="comb-emision-dialog__head">
         <div>
             <h2 id="combResumenTitle">Saldos y movimientos por fecha de emisión</h2>
