@@ -866,7 +866,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/footer_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/content_eyc.css') ?>">
     <link rel="stylesheet" href="<?= eyc_asset('assets/css/inventario_stock_eyc.css') ?>">
-    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3&horas-registro=2&comparar-fechas=2') ?>">
+    <link rel="stylesheet" href="<?= eyc_asset('assets/css/combustible_historial_eyc.css?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=3&horas-registro=2&comparar-fechas=2&kardex=1') ?>">
 </head>
 <body>
 <?php eyc_render_sidebar(); ?>
@@ -885,14 +885,22 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                 </div>
             </div>
             <div class="stock-hero-actions comb-hero-actions">
-                <button type="button" class="stock-btn stock-btn--soft" data-comb-resumen-open aria-haspopup="dialog">
-                    <i class="bi bi-calendar2-week" aria-hidden="true"></i> Saldos por emisión
-                </button>
                 <button type="button" class="stock-btn stock-btn--primary" data-combustible-export-pdf>
                     <i class="bi bi-file-earmark-pdf"></i> Descargar PDF
                 </button>
                 <button type="button" class="stock-btn stock-btn--soft" data-combustible-export-excel>
                     <i class="bi bi-file-earmark-excel"></i> Excel
+                </button>
+            </div>
+            <div class="comb-kardex-actions" role="group" aria-label="Saldos por emisión">
+                <button type="button" class="stock-btn stock-btn--soft" data-comb-resumen-open="vdc" aria-haspopup="dialog">
+                    <i class="bi bi-calendar2-week" aria-hidden="true"></i> Saldos por emisión
+                </button>
+                <button type="button" class="stock-btn stock-btn--soft" data-comb-resumen-open="operativo" aria-haspopup="dialog">
+                    <i class="bi bi-list-ol" aria-hidden="true"></i> Saldos por Emisión (Kardex operativo)
+                </button>
+                <button type="button" class="stock-btn stock-btn--soft" data-comb-resumen-open="registro" aria-haspopup="dialog">
+                    <i class="bi bi-clock-history" aria-hidden="true"></i> Saldos por Emisión (Kardex de registro)
                 </button>
             </div>
         </section>
@@ -1145,6 +1153,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
                                         data-dia-observacion="<?= comb_h($fechaSugerida) ?>"
                                         <?= count($fechasObs) > 1 ? 'data-varias-fechas' : '' ?>
                                     <?php endif; ?>
+                                    data-fecha-registro="<?= comb_h((string)($row['fecha'] ?? '')) ?>"
                                     data-fecha-emision="<?= comb_h($fechaEmisionIso) ?>"
                                     data-hora-emision="<?= comb_h($horaEmision) ?>"
                                     <?php if ($canAddEmision && $horaEmisionDisponible && $row['hora_emision'] === null && !empty($row['fecha'])): ?>
@@ -1316,8 +1325,17 @@ require_once __DIR__ . '/../layout/content_eyc.php';
         </fieldset>
         <label class="stock-check">
             <input type="checkbox" data-comb-resumen-orden-vdc autocomplete="off">
-            <span>Mostrar saldos entre entradas por hora y VDC</span>
+            <span data-comb-saldos-label>Mostrar saldos entre entradas por hora y VDC</span>
         </label>
+    </div>
+    <div class="comb-kardex-criterio" data-comb-criterio hidden>
+        <p><strong>Orden del kardex</strong> <span data-comb-orden></span></p>
+        <details>
+            <summary>Filtros y saldo inicial <span data-comb-rangos></span></summary>
+            <p><strong>Historial</strong> <span data-comb-filtros></span></p>
+            <p><strong>Selección del modal</strong> <span data-comb-seleccion></span></p>
+            <p data-comb-apertura></p>
+        </details>
     </div>
     <?php if (count($rows) >= 3000): ?>
         <p class="comb-resumen-limit" data-comb-resumen-limit>
@@ -1329,7 +1347,7 @@ require_once __DIR__ . '/../layout/content_eyc.php';
         <details class="comb-resumen-saldos" data-comb-resumen-saldos hidden open>
             <summary id="combResumenSaldos">
                 <i class="bi bi-receipt" aria-hidden="true"></i>
-                Kardex por emisión
+                <span data-comb-kardex-titulo>Kardex por emisión</span>
                 <span class="comb-resumen-cuenta" aria-live="polite"></span>
             </summary>
             <div class="comb-kardex-totales" data-comb-kardex-totales></div>
@@ -1655,7 +1673,7 @@ window.eyc_NOTA_PDF_CONFIG = {
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_tanqueada.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/formatos/notas/eyc_nota_abastecimiento.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/nota_pdf_eyc.js') ?>"></script>
-<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=2&comparar-fechas=2&excel-fechas=2') ?>"></script>
+<script src="<?= eyc_asset('assets/js/combustible_historial_eyc.js?emision=2&observacion=2&duenos=1&clasificacion=1&sugerencia-emision=1&resumen-emision=4&horas-registro=2&comparar-fechas=2&excel-fechas=2&kardex=1') ?>"></script>
 <script src="<?= eyc_asset('assets/js/sidebar_eyc.js') ?>"></script>
 <script src="<?= eyc_asset('assets/js/header_eyc.js') ?>"></script>
 </body>

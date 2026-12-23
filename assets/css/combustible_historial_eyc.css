@@ -5,9 +5,25 @@
 }
 
 .comb-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 18px;
     background:
         radial-gradient(circle at top right, rgba(33, 139, 208, .20), transparent 30%),
         linear-gradient(135deg, #122a40 0%, #204d69 100%);
+}
+
+.comb-kardex-actions {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.comb-kardex-actions .stock-btn {
+    font-size: .93rem;
+    line-height: 1.35;
+    text-align: center;
 }
 
 .comb-hero-actions {
@@ -511,6 +527,49 @@ body:has(.comb-resumen-dialog[open]) {
 .comb-resumen-toolbar:has(.comb-resumen-clasificaciones[hidden]) .stock-check {
     grid-column: 1 / -1;
     justify-self: start;
+}
+
+.comb-kardex-criterio {
+    margin-bottom: 12px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: #f1f6fb;
+    font-size: .82rem;
+    color: #39566f;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.comb-kardex-criterio p {
+    margin: 0;
+}
+
+.comb-kardex-criterio strong,
+.comb-kardex-criterio summary {
+    color: #163c5a;
+    font-weight: 750;
+}
+
+.comb-kardex-criterio strong {
+    margin-right: 6px;
+}
+
+.comb-kardex-criterio summary {
+    margin-top: 4px;
+    cursor: pointer;
+}
+
+.comb-kardex-criterio summary span {
+    margin-inline-start: 8px;
+    font-weight: 500;
+}
+
+.comb-kardex-criterio details[open] p {
+    margin-top: 4px;
+}
+
+.comb-resumen-saldos > summary .comb-resumen-cuenta {
+    text-align: right;
 }
 
 .comb-resumen-grid,
@@ -1364,6 +1423,16 @@ body:has(.comb-resumen-dialog[open]) {
 }
 
 @media (max-width: 760px) {
+    .comb-hero,
+    .comb-kardex-actions {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .comb-kardex-criterio summary span {
+        display: block;
+        margin: 2px 0 0;
+    }
+
     .comb-hero-main {
         align-items: flex-start;
     }
