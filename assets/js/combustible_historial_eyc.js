@@ -827,10 +827,10 @@
         }
     };
 
-    const nombreResumenEmision = (modo) => {
+    const nombreResumenEmision = (modo, entreEntradas) => {
         const sufijo = (report.fileBase || '').replace(/^Movimientos_Combustible_/, '');
-        const variante = modo === 'vdc' ? '' : `_kardex_${modo}`;
-        return `Combustible_por_emision${variante}${sufijo ? '_' + sufijo : ''}`;
+        if (!entreEntradas) return `Combustible_por_emision${sufijo ? '_' + sufijo : ''}`;
+        return [modosKardex[modo].titulo, 'Combustible por emisión', sufijo].filter(Boolean).join(' - ');
     };
 
     const patronVdc = /(?<![\p{L}\p{N}_])VDC-([0-9]+)(?![\p{L}\p{N}_])/iu;
@@ -1266,7 +1266,7 @@
                 }
             }
         });
-        doc.save(`${nombreResumenEmision(modo)}.pdf`);
+        doc.save(`${nombreResumenEmision(modo, contexto.entreEntradas)}.pdf`);
     };
 
     const exportResumenExcel = (grupos, secciones, { modo, filtros, alcance, porClasificacion, consolidadoDuenos, entreEntradas }) => {
@@ -1404,7 +1404,7 @@
             ]);
             agregarHoja('Consolidado por dueño', columnasDuenos(porClasificacion), duenos);
         }
-        writeFile(libro, `${nombreResumenEmision(modo)}.xlsx`, { compression: true });
+        writeFile(libro, `${nombreResumenEmision(modo, entreEntradas)}.xlsx`, { compression: true });
     };
 
     const cantidadPeriodo = valor => valor === null ? '—' : formatoCantidad.format(valor / 1000);
